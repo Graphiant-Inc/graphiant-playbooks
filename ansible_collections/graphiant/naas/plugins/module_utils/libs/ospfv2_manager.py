@@ -71,7 +71,13 @@ edge.segments.<segment>.ospfv2.process = {
 from typing import Any, Dict, Iterator, Optional, Tuple
 
 from .base_manager import BaseManager
-from .device_config_common import fetch_device_by_name, new_apply_result, redact_sensitive_for_log
+from .device_config_common import (
+    fetch_device_by_name,
+    interface_names_from_device,
+    lan_segment_names_from_device,
+    new_apply_result,
+    redact_sensitive_for_log,
+)
 from .exceptions import ConfigurationError
 from .logger import setup_logger
 
@@ -442,46 +448,9 @@ class OSPFv2Manager(BaseManager):
 
         return {"process": process_obj}
 
-    @staticmethod
-    def _lan_segment_names_from_device(device_dict: Dict[str, Any]) -> frozenset:
-        """Collect LAN segment names from a device's GET response (top-level 'segments')."""
-        names: set = set()
-        segments = device_dict.get("segments") if isinstance(device_dict, dict) else None
-        if isinstance(segments, dict):
-            names.update(k for k in segments if k)
-        elif isinstance(segments, list):
-            for seg in segments:
-                if isinstance(seg, dict) and seg.get("name"):
-                    names.add(seg["name"])
-        return frozenset(names)
-
-    @staticmethod
-    def _interface_names_from_device(device_dict: Dict[str, Any]) -> frozenset:
-        """Collect main and subinterface names from a device's GET response (top-level 'interfaces')."""
-        names: set = set()
-        interfaces = device_dict.get("interfaces") if isinstance(device_dict, dict) else None
-        for iface in interfaces or []:
-            if not isinstance(iface, dict):
-                continue
-            parent = iface.get("name")
-            if parent:
-                names.add(parent)
-            subs = iface.get("subinterfaces")
-            if isinstance(subs, dict):
-                for vlan_key, sub in subs.items():
-                    if parent and vlan_key is not None:
-                        names.add(f"{parent}.{vlan_key}")
-                    if isinstance(sub, dict) and sub.get("name"):
-                        names.add(sub["name"])
-            elif isinstance(subs, list):
-                for sub in subs:
-                    if not isinstance(sub, dict):
-                        continue
-                    if sub.get("name"):
-                        names.add(sub["name"])
-                    elif parent and sub.get("vlan") is not None:
-                        names.add(f"{parent}.{sub['vlan']}")
-        return frozenset(names)
+    # Shared with the BGP and edge-services managers (device_config_common).
+    _lan_segment_names_from_device = staticmethod(lan_segment_names_from_device)
+    _interface_names_from_device = staticmethod(interface_names_from_device)
 
     @staticmethod
     def _validate_segment_and_interfaces(

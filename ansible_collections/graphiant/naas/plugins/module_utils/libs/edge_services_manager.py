@@ -27,6 +27,8 @@ from .device_config_common import (
     as_dict,
     coerce_str,
     fetch_device_by_name,
+    interface_names_from_device,
+    lan_segment_names_from_device,
     load_device_list_yaml_config,
     new_apply_result,
     push_device_config_raw,
@@ -749,45 +751,12 @@ class EdgeServicesManager(BaseManager):
             after["dpiApplications"] = merged_dpi
         return after
 
-    @classmethod
-    def _lan_segment_names_from_device(cls, d: Dict[str, Any]) -> frozenset:
-        names: set[str] = set()
-        for seg in d.get("segments") or []:
-            if not isinstance(seg, dict):
-                continue
-            nm = cls._str(seg.get("name"))
-            if nm:
-                names.add(nm)
-        return frozenset(names)
+    _lan_segment_names_from_device = staticmethod(lan_segment_names_from_device)
 
     @classmethod
     def _interface_names_from_device(cls, d: Dict[str, Any]) -> frozenset:
         """Collect main and subinterface names from GET device (for DHCP validation)."""
-        names: set[str] = set()
-        for iface in d.get("interfaces") or []:
-            if not isinstance(iface, dict):
-                continue
-            parent = cls._str(iface.get("name"))
-            if parent:
-                names.add(parent)
-            subs = iface.get("subinterfaces")
-            if isinstance(subs, dict):
-                for vlan_key, sub in subs.items():
-                    if parent and vlan_key is not None:
-                        names.add(f"{parent}.{vlan_key}")
-                    if isinstance(sub, dict):
-                        sub_nm = cls._str(sub.get("name"))
-                        if sub_nm:
-                            names.add(sub_nm)
-            elif isinstance(subs, list):
-                for sub in subs:
-                    if not isinstance(sub, dict):
-                        continue
-                    sub_nm = cls._str(sub.get("name"))
-                    if sub_nm:
-                        names.add(sub_nm)
-                    elif parent and sub.get("vlan") is not None:
-                        names.add(f"{parent}.{sub['vlan']}")
+        names: set[str] = set(interface_names_from_device(d))
         for snap in cls._dhcp_snapshot_from_device(d).values():
             iface = cls._str(snap.get("interface"))
             if iface:

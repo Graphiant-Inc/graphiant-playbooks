@@ -2497,6 +2497,8 @@ segments:
 
 With `--check`, nothing is pushed; state is still read and would-be payloads are logged under `[check_mode]`, with `changed` reflecting whether an apply would be needed. With `--diff`, pending changes appear in Ansible `diff` (`before` / `after`) and `details.diff_plan` (per-device neighbor/aggregation state under `edge.segments`).
 
+**Validation:** before anything is applied, the module validates references that would otherwise only fail on a real push, so they fail fast with a clear message — including under `--check`. On `configure`, each segment's `lanSegment` must be configured on this edge, each neighbor's routing-policy filters must exist as global BGP filters, and its `localInterface` must exist on the device and be attached to that LAN segment (as a main interface or a `Name.vlan` subinterface). A LAN segment that is no longer on the edge is skipped as a no-op (with a warning) when nothing is being added to it — on `deconfigure`/`detach_policies`, or on `configure` when every neighbor and aggregation in that segment entry is `state: absent` — so teardown order doesn't matter. Adding to a segment that isn't on the edge fails; attach it first by assigning a LAN interface to it (`interface_management.yml --tags lan`).
+
 ### Configure BGP peering and/or route aggregations
 
 ```yaml

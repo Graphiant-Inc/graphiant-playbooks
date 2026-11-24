@@ -21,8 +21,10 @@ configured value differs -- and it is redacted in the logged diff.
 from typing import Any, Dict
 
 from .base_manager import BaseManager
+from .interface_manager import InterfaceManager
 from .device_config_common import (
     fetch_device_by_name,
+    lan_segment_names_from_device,
     new_apply_result,
     redact_sensitive_diff_pair,
 )
@@ -102,6 +104,186 @@ class BGPManager(BaseManager):
                 del out[snake]
         return out
 
+    # --- Pre-apply validation ---------------------------------------------
+    # Validate a device's desired BGP config before building the payload or diffing,
+    # so a bad value fails fast with a clear message -- including under check mode,
+    # where the diff alone would otherwise "validate nothing".
+
+    _NEIGHBOR_FILTER_FIELDS = ("ipv4InboundFilter", "ipv4OutboundFilter", "ipv6InboundFilter", "ipv6OutboundFilter")
+
+    @staticmethod
+    def _segment_interface_names(device_dict, seg_name):
+        """Interface/subinterface names on the device attached to LAN segment ``seg_name`` -- the
+        set a BGP neighbor in that segment may use as its localInterface."""
+        lan_keys = ("lan", "lanSegment", "lan_segment")
+        names = set()
+        for interface in (device_dict or {}).get("interfaces") or []:
+            if not isinstance(interface, dict):
+                continue
+            name = interface.get("name")
+            if not name:
+                continue
+            if InterfaceManager._extract_ref(interface, lan_keys) == seg_name:
+                names.add(name)
+            for sub in interface.get("subinterfaces") or []:
+                if (
+                    isinstance(sub, dict)
+                    and sub.get("vlan") is not None
+                    and InterfaceManager._extract_ref(sub, lan_keys) == seg_name
+                ):
+                    names.add(f"{name}.{sub['vlan']}")
+        return names
+
+    # LAN segment names configured on this edge (device GET ``segments``, list or dict form).
+    _device_segment_names = staticmethod(lan_segment_names_from_device)
+
+    @classmethod
+    def _entry_only_removes(cls, entry):
+        """
+        True when a segment entry adds nothing to the device: every neighbor and aggregation is
+        ``state: absent`` and no segment-level setting (e.g. ``ebgpMultipath``) is given. Such an
+        entry is a no-op on a segment the edge no longer has, even under configure.
+        """
+        for key, value in entry.items():
+            if key == "lanSegment":
+                continue
+            if key in ("neighbors", "bgpAggregations"):
+                if any(not cls._is_absent(cls._camelize(item)) for item in (value or [])):
+                    return False
+            elif value is not None:
+                return False
+        return True
+
+    def _routing_policy_id(self, name):
+        """Resolve a global routing-policy name to its ID, cached for this manager's lifetime so a
+        name looked up once (validation and payload build, across every device in one apply) hits
+        the portal only once instead of per filter per neighbor. A None result is cached too, which
+        is fine for a single playbook run (a policy created mid-run would not be picked up)."""
+        cache = getattr(self, "_policy_id_cache", None)
+        if cache is None:
+            cache = self._policy_id_cache = {}
+        if name not in cache:
+            cache[name] = self.gsdk.get_global_routing_policy_id(name)
+        return cache[name]
+
+    def _validate_neighbor(self, neighbor, seg_name, device_dict, action="add"):
+        """
+        Validate one desired BGP neighbor against enterprise/device context the SDK's pydantic
+        schema cannot see: routing-policy (filter) existence and localInterface presence. Field
+        types, value ranges, and the IPv4 address format are left to the SDK's validation step.
+
+        These checks apply only to configure (``add``); on deconfigure/detach the filters and
+        localInterface are not applied, so there is nothing to validate here.
+        """
+        if action != "add":
+            return
+        address = neighbor.get("remoteIpv4Address")
+        ctx = f"BGP neighbor {address} in segment '{seg_name}'"
+
+        # Each named routing-policy filter (not 'absent'/blank) must exist as a global policy.
+        for field in self._NEIGHBOR_FILTER_FIELDS:
+            value = neighbor.get(field)
+            if value is None:
+                continue
+            name = str(value).strip()
+            if name == "" or name.lower() == "absent":
+                continue
+            if self._routing_policy_id(name) is None:
+                raise ConfigurationError(
+                    f"{ctx}: routing policy '{name}' ({field}) not found. "
+                    "Configure global BGP filters first "
+                    "(e.g. graphiant_global_config with sample_global_bgp_filters.yaml)."
+                )
+
+        # localInterface must exist on the device AND be attached to this neighbor's LAN segment --
+        # a BGP neighbor peers over an interface in its segment's VRF, so an interface on a different
+        # segment (or on none) is not valid here. Reuse InterfaceManager's device-GET readers so BGP
+        # and the interface module read the segment reference the same way.
+        local_interface = neighbor.get("localInterface")
+        if local_interface:
+            base, _dot, vlan = local_interface.partition(".")
+            vlan = vlan or None
+            # The hint lists only the interfaces attached to this neighbor's segment -- those are
+            # the valid choices, since a neighbor peers over an interface in its segment's VRF.
+            seg_interfaces = sorted(self._segment_interface_names(device_dict, seg_name))
+            # A non-numeric VLAN (e.g. GigabitEthernet7/0/0.abc) can't be a real subinterface --
+            # guard before the lookup, which would otherwise int() it into a raw ValueError.
+            if vlan is not None and not vlan.isdigit():
+                raise ConfigurationError(
+                    f"{ctx}: localInterface '{local_interface}' does not exist on the device. "
+                    f"Interfaces on segment '{seg_name}': {seg_interfaces}"
+                )
+            if not InterfaceManager._check_interface_exists(device_dict, base, vlan):
+                raise ConfigurationError(
+                    f"{ctx}: localInterface '{local_interface}' does not exist on the device. "
+                    f"Interfaces on segment '{seg_name}': {seg_interfaces}"
+                )
+            iface_segment = (
+                InterfaceManager._get_subinterface_lan(device_dict, base, vlan)
+                if vlan
+                else InterfaceManager._get_interface_lan(device_dict, base)
+            )
+            if iface_segment is None:
+                raise ConfigurationError(
+                    f"{ctx}: localInterface '{local_interface}' is not attached to any LAN segment; "
+                    f"it must be on segment '{seg_name}'. Interfaces on that segment: {seg_interfaces}"
+                )
+            if iface_segment != seg_name:
+                raise ConfigurationError(
+                    f"{ctx}: localInterface '{local_interface}' is attached to LAN segment "
+                    f"'{iface_segment}', not '{seg_name}'. A BGP neighbor's local interface must be on "
+                    f"the same LAN segment as the neighbor. Interfaces on segment '{seg_name}': "
+                    f"{seg_interfaces}"
+                )
+
+    def _validate_device_config(self, config, device_dict, action="add"):
+        """
+        Validate a device's desired BGP config against edge/enterprise context the SDK cannot see:
+        each segment's ``lanSegment`` must be configured on this edge (the device's own segments),
+        and (on configure) each neighbor's routing-policy filters and ``localInterface``. Field
+        types/ranges and IP/prefix format are left to the SDK. Entries marked ``state: absent`` are
+        skipped.
+
+        Returns the set of segment names skipped because they are no longer on the edge (on
+        deconfigure/detach, or on configure when the entry only removes); the caller drops them
+        before building so the payload never references a segment the device does not have.
+        """
+        config = self._camelize(config)
+        if not isinstance(config, dict) or config.get("segments") is None:
+            raise ConfigurationError("Missing required parameters: ['segments']")
+        edge_segments = self._device_segment_names(device_dict)
+        skipped_segments = set()
+        for entry in config.get("segments") or []:
+            entry = self._camelize(entry)
+            seg_name = entry.get("lanSegment")
+            if seg_name is None or str(seg_name).strip() == "":
+                raise ConfigurationError("BGP segment entry is missing required 'lanSegment'.")
+            # The LAN segment must be configured on this edge. Adding BGP config to a segment the
+            # edge lacks is a hard error. Removing from one is a no-op, so it is skipped with a
+            # warning: on deconfigure/detach, and on configure when the entry only removes
+            # (every neighbor/aggregation is ``state: absent``). A teardown that removes LAN
+            # segments before BGP therefore does not fail on ordering.
+            if seg_name not in edge_segments:
+                if action != "add" or self._entry_only_removes(entry):
+                    LOG.warning(
+                        "[bgp] LAN segment '%s' is not configured on this edge; skipping %s for it "
+                        "(nothing to remove).",
+                        seg_name,
+                        "removal" if action == "add" else action,
+                    )
+                    skipped_segments.add(seg_name)
+                    continue
+                raise ConfigurationError(
+                    f"BGP LAN segment '{seg_name}' is not configured on this edge. Assign a LAN "
+                    f"interface on this edge to it first (e.g. 'interface_management.yml --tags lan'). "
+                    f"Segments on this edge: {sorted(edge_segments)}"
+                )
+            for neighbor in entry.get("neighbors") or []:
+                neighbor = self._camelize(neighbor)
+                if not self._is_absent(neighbor):
+                    self._validate_neighbor(neighbor, seg_name, device_dict, action)
+        return skipped_segments
+
     def _build_device_payload(self, config, action, device_name=None, vault_md5_passwords=None, device_dict=None):
         """
         Build the ``edge`` BGP payload for a single device from its config entry.
@@ -132,7 +314,7 @@ class BGPManager(BaseManager):
             # Resolve route-policy names to global IDs (the API expects an integer).
             global_ids = {}
             for policy_name in route_policies:
-                rid = self.gsdk.get_global_routing_policy_id(policy_name)
+                rid = self._routing_policy_id(policy_name)
                 if rid is None:
                     raise ConfigurationError(
                         f"Routing policy '{policy_name}' not found. "
@@ -877,6 +1059,25 @@ class BGPManager(BaseManager):
                 for device_name, config in device_config.items():
                     try:
                         device_id, device_dict = fetch_device_by_name(self.gsdk, device_name, enterprise)
+
+                        # Validate what the SDK's schema cannot: the LAN segment is configured on this
+                        # edge (skipped when the entry only removes), and on configure each
+                        # neighbor's routing-policy filters and localInterface exist -- so these fail fast
+                        # with a clear message, even under check mode. Types/ranges and IP/prefix format
+                        # are left to the SDK.
+                        skipped_segments = self._validate_device_config(config, device_dict, action)
+                        if skipped_segments:
+                            # Drop segments the edge no longer has (removal-only entries) so the built
+                            # payload never references a segment the device doesn't know about (e.g. an
+                            # ebgpMultipath entry for it), which could make the API reject the push.
+                            config = {
+                                **config,
+                                "segments": [
+                                    e
+                                    for e in (config.get("segments") or [])
+                                    if self._camelize(e).get("lanSegment") not in skipped_segments
+                                ],
+                            }
 
                         config_payload = self._build_device_payload(
                             config, action, device_name, vault_md5, device_dict=device_dict

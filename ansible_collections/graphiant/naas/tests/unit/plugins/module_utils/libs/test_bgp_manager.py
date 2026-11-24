@@ -480,6 +480,73 @@ def test_apply_no_push_when_all_match(mock_fetch) -> None:
     mgr.execute_concurrent_tasks.assert_not_called()
 
 
+@patch("ansible_collections.graphiant.naas.plugins.module_utils.libs.bgp_manager.fetch_device_by_name")
+def test_apply_deconfigure_drops_segment_not_on_edge(mock_fetch) -> None:
+    """R5: on deconfigure, a segment the edge no longer has is dropped from the pushed payload, so it
+    can't carry e.g. ``ebgpMultipath`` for a segment the device doesn't know about (which could make
+    the API reject the whole push)."""
+    mgr = _make_manager()
+    mgr.gsdk.enterprise_info = {"company_name": "acme"}
+    config = {
+        "bgpPeering": [
+            {
+                "edge-1": {
+                    "segments": [
+                        {"lanSegment": "lan-1", "neighbors": [_NEIGHBOR_CFG]},
+                        {
+                            "lanSegment": "gone-seg",
+                            "ebgpMultipath": False,
+                            "neighbors": [{"remoteIpv4Address": "10.2.2.2", "peerAs": 2}],
+                        },
+                    ]
+                }
+            }
+        ]
+    }
+    mgr.render_config_file = MagicMock(return_value=config)
+    # The device has only 'lan-1' (with the matching neighbor) -- 'gone-seg' is already gone.
+    mock_fetch.return_value = (1, _device_dict(neighbors=[_get_neighbor()]))
+    mgr.execute_concurrent_tasks = MagicMock()
+
+    result = mgr.apply("bgp.yaml", action="delete")
+
+    assert result["changed"] is True
+    pushed = mgr.execute_concurrent_tasks.call_args[0][1]
+    segments = pushed[1]["edge"]["segments"]
+    assert "gone-seg" not in segments  # dropped before build
+    assert "lan-1" in segments
+
+
+@patch("ansible_collections.graphiant.naas.plugins.module_utils.libs.bgp_manager.fetch_device_by_name")
+def test_apply_configure_removal_only_on_missing_segment_is_noop(mock_fetch) -> None:
+    """Configure with an entry that only removes (state: absent) from a segment no longer on the
+    edge reports no change and pushes nothing, matching the pre-validation behavior."""
+    mgr = _make_manager()
+    mgr.gsdk.enterprise_info = {"company_name": "acme"}
+    config = {
+        "bgpPeering": [
+            {
+                "edge-1": {
+                    "segments": [
+                        {
+                            "lanSegment": "gone-seg",
+                            "neighbors": [{"remoteIpv4Address": "10.2.2.2", "state": "absent"}],
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    mgr.render_config_file = MagicMock(return_value=config)
+    mock_fetch.return_value = (1, _device_dict(neighbors=[_get_neighbor()]))
+    mgr.execute_concurrent_tasks = MagicMock()
+
+    result = mgr.apply("bgp.yaml", action="add")
+
+    assert result["changed"] is False
+    mgr.execute_concurrent_tasks.assert_not_called()
+
+
 # --- sparse payload for an existing neighbor --------------------------------
 
 def test_explicit_null_numeric_resets_to_default_idempotently() -> None:
@@ -1188,3 +1255,256 @@ def test_device_diff_md5_removal_renders_visible_diff() -> None:
     assert nb["md5Password"] == "********"
     assert na["md5Password"] is None
     assert "old-secret" not in str((red_before, red_after))
+
+
+# --- pre-apply validation ---------------------------------------------------
+
+_IFACE_DEVICE = {
+    "interfaces": [
+        # GigabitEthernet6.2000 subinterface and GigabitEthernet1 are both on lan-1; the
+        # ``lan`` ref uses the {"name": ...} form to exercise InterfaceManager._extract_ref unwrapping.
+        {"name": "GigabitEthernet6", "subinterfaces": [{"vlan": 2000, "lan": {"name": "lan-1"}}]},
+        {"name": "GigabitEthernet1", "subinterfaces": [], "lan": "lan-1"},
+        {"name": "GigabitEthernet2", "subinterfaces": [], "lan": "other-seg"},
+    ],
+    "segments": [{"name": "lan-1"}],
+}
+
+
+def test_validate_rejects_unknown_filter_policy_but_allows_absent() -> None:
+    mgr = _make_manager()
+    mgr.gsdk.get_global_routing_policy_id.return_value = None
+    with pytest.raises(ConfigurationError, match="routing policy"):
+        mgr._validate_neighbor(
+            {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "ipv4InboundFilter": "nope"}, "lan-1", {}
+        )
+    # 'absent' means detach, not a policy reference -- it must not be validated.
+    mgr._validate_neighbor(
+        {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "ipv4InboundFilter": "absent"}, "lan-1", {}
+    )
+
+
+def test_validate_local_interface_presence() -> None:
+    mgr = _make_manager()
+    with pytest.raises(ConfigurationError, match="localInterface"):
+        mgr._validate_neighbor(
+            {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "localInterface": "GigabitEthernet9"}, "lan-1", _IFACE_DEVICE
+        )
+    # Both a base interface and a name.vlan subinterface are accepted.
+    mgr._validate_neighbor(
+        {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "localInterface": "GigabitEthernet6.2000"},
+        "lan-1",
+        _IFACE_DEVICE,
+    )
+    mgr._validate_neighbor(
+        {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "localInterface": "GigabitEthernet1"}, "lan-1", _IFACE_DEVICE
+    )
+
+
+def test_validate_rejects_local_interface_on_wrong_segment() -> None:
+    """localInterface must be attached to the neighbor's LAN segment; an interface on another
+    segment is rejected even though it exists on the device."""
+    mgr = _make_manager()
+    with pytest.raises(ConfigurationError, match="attached to LAN segment"):
+        mgr._validate_neighbor(
+            {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "localInterface": "GigabitEthernet2"},
+            "lan-1",
+            _IFACE_DEVICE,
+        )
+
+
+def test_validate_rejects_local_interface_with_no_segment() -> None:
+    """An interface that exists but is attached to no LAN segment gets a distinct message
+    ('not attached to any LAN segment') rather than '... attached to LAN segment None'."""
+    mgr = _make_manager()
+    # GigabitEthernet6 (base) carries no `lan` ref -- only its .2000 subinterface does.
+    with pytest.raises(ConfigurationError, match="not attached to any LAN segment"):
+        mgr._validate_neighbor(
+            {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "localInterface": "GigabitEthernet6"},
+            "lan-1",
+            _IFACE_DEVICE,
+        )
+
+
+def test_validate_local_interface_non_numeric_vlan() -> None:
+    """A non-numeric VLAN (GigabitEthernet7/0/0.abc) fails with the clear 'does not exist' message,
+    not a raw ValueError from int('abc')."""
+    mgr = _make_manager()
+    with pytest.raises(ConfigurationError, match="does not exist on the device"):
+        mgr._validate_neighbor(
+            {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "localInterface": "GigabitEthernet7/0/0.abc"},
+            "lan-1",
+            _IFACE_DEVICE,
+        )
+
+
+def test_validate_local_interface_error_lists_segment_interfaces() -> None:
+    """The hint lists the interfaces on the neighbor's segment (the valid choices), not every
+    interface on the device -- so an interface on another segment is not suggested."""
+    mgr = _make_manager()
+    with pytest.raises(ConfigurationError) as exc:
+        mgr._validate_neighbor(
+            {"remoteIpv4Address": "10.1.1.1", "peerAs": 1, "localInterface": "GigabitEthernet99"},
+            "lan-1",
+            _IFACE_DEVICE,
+        )
+    msg = str(exc.value)
+    assert "GigabitEthernet1" in msg and "GigabitEthernet6.2000" in msg
+    assert "GigabitEthernet2" not in msg  # on other-seg -- must not be offered as a choice
+
+
+def test_validate_rejects_unknown_lan_segment() -> None:
+    mgr = _make_manager()
+    cfg = {"segments": [{"lanSegment": "typo-seg", "neighbors": [{"remoteIpv4Address": "10.1.1.1", "peerAs": 1}]}]}
+    with pytest.raises(ConfigurationError, match="LAN segment"):
+        mgr._validate_device_config(cfg, _device_dict())
+
+
+def test_validate_rejects_missing_lan_segment() -> None:
+    """A segment entry with no lanSegment gives a clear 'missing lanSegment' error, not a confusing
+    "'None' does not exist"."""
+    mgr = _make_manager()
+    cfg = {"segments": [{"neighbors": [{"remoteIpv4Address": "10.1.1.1", "peerAs": 1}]}]}
+    with pytest.raises(ConfigurationError, match="missing required 'lanSegment'"):
+        mgr._validate_device_config(cfg, _device_dict())
+
+
+def test_validate_accepts_valid_config() -> None:
+    mgr = _make_manager()
+    mgr.gsdk.get_global_routing_policy_id.return_value = 7
+    cfg = {
+        "segments": [
+            {
+                "lanSegment": "lan-1",
+                "neighbors": [
+                    {
+                        "remoteIpv4Address": "10.1.1.1",
+                        "peerAs": 65001,
+                        "holdTimer": 90,
+                        "keepaliveTimer": 30,
+                        "minimumInterval": 1000,
+                        "localMultiplier": 3,
+                        "localInterface": "GigabitEthernet6.2000",
+                        "ipv4InboundFilter": "p1",
+                    }
+                ],
+                "bgpAggregations": [{"prefix": "10.0.0.0/24"}],
+            }
+        ]
+    }
+    mgr._validate_device_config(cfg, _IFACE_DEVICE)  # must not raise
+
+
+def test_validate_skips_absent_entries() -> None:
+    """state: absent neighbors/aggregations are being removed, so they are not validated."""
+    mgr = _make_manager()
+    cfg = {
+        "segments": [
+            {
+                "lanSegment": "lan-1",
+                "neighbors": [{"remoteIpv4Address": "not-an-ip", "peerAs": 1, "state": "absent"}],
+                "bgpAggregations": [{"prefix": "not-a-prefix", "state": "absent"}],
+            }
+        ]
+    }
+    mgr._validate_device_config(cfg, _device_dict())  # must not raise
+
+
+# --- validation scoping across actions --------------------------------------
+@pytest.mark.parametrize("action", ["delete", "detach"])
+def test_validate_skips_missing_edge_segment_on_delete_and_detach(action) -> None:
+    """A segment not configured on the edge is a hard error on configure (see
+    test_validate_rejects_unknown_lan_segment), but on deconfigure/detach it is skipped as a no-op --
+    removing something that isn't there does nothing -- so teardown order (segments before BGP) is fine."""
+    mgr = _make_manager()
+    cfg = {"segments": [{"lanSegment": "typo", "neighbors": [{"remoteIpv4Address": "10.1.1.1"}]}]}
+    mgr._validate_device_config(cfg, _device_dict(), action)  # must not raise
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"lanSegment": "gone-seg", "neighbors": [{"remoteIpv4Address": "10.1.1.1", "state": "absent"}]},
+        {"lanSegment": "gone-seg", "bgpAggregations": [{"prefix": "10.0.0.0/24", "state": "absent"}]},
+        {
+            "lanSegment": "gone-seg",
+            "neighbors": [{"remoteIpv4Address": "10.1.1.1", "state": "absent"}],
+            "bgpAggregations": [{"prefix": "10.0.0.0/24", "state": "absent"}],
+            "ebgpMultipath": None,
+        },
+        # legacy snake_case keys
+        {"lan_segment": "gone-seg", "bgp_aggregations": [{"prefix": "10.0.0.0/24", "state": "absent"}]},
+    ],
+)
+def test_validate_skips_missing_edge_segment_on_removal_only_configure(entry) -> None:
+    """On configure, an entry that only removes things (every neighbor/aggregation state: absent)
+    from a segment the edge no longer has is skipped as a no-op, like deconfigure/detach -- it
+    is not a hard error."""
+    mgr = _make_manager()
+    skipped = mgr._validate_device_config({"segments": [entry]}, _device_dict(), "add")
+    assert skipped == {"gone-seg"}
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        # one neighbor is being added
+        {
+            "lanSegment": "gone-seg",
+            "neighbors": [
+                {"remoteIpv4Address": "10.1.1.1", "state": "absent"},
+                {"remoteIpv4Address": "10.1.1.2", "peerAs": 1},
+            ],
+        },
+        # an aggregation is being added
+        {"lanSegment": "gone-seg", "bgpAggregations": [{"prefix": "10.0.0.0/24"}]},
+        # a segment-level setting is being set
+        {
+            "lanSegment": "gone-seg",
+            "neighbors": [{"remoteIpv4Address": "10.1.1.1", "state": "absent"}],
+            "ebgpMultipath": False,
+        },
+    ],
+)
+def test_validate_rejects_missing_edge_segment_when_configure_adds(entry) -> None:
+    """If a configure entry adds anything to a segment the edge doesn't have, it is still a hard
+    error -- and the hint points at attaching the segment via a LAN interface, not at creating it
+    enterprise-wide."""
+    mgr = _make_manager()
+    with pytest.raises(ConfigurationError, match="not configured on this edge") as exc:
+        mgr._validate_device_config({"segments": [entry]}, _device_dict(), "add")
+    msg = str(exc.value)
+    assert "interface_management.yml --tags lan" in msg
+    assert "lan_segments_management" not in msg
+    assert "Segments on this edge: ['lan-1']" in msg
+
+
+@pytest.mark.parametrize("config", [None, {}, {"segments": None}, "not-a-dict"])
+@pytest.mark.parametrize("action", ["add", "delete", "detach"])
+def test_validate_missing_segments_gives_clear_error(config, action) -> None:
+    """A null/empty device block fails with the clear 'Missing required parameters' message, not a
+    raw AttributeError ('NoneType' object has no attribute 'get')."""
+    mgr = _make_manager()
+    with pytest.raises(ConfigurationError, match=r"Missing required parameters: \['segments'\]"):
+        mgr._validate_device_config(config, _device_dict(), action)
+
+
+def test_validate_accepts_dict_shaped_device_segments() -> None:
+    """The device GET may return ``segments`` keyed by name; those segments count as on the edge."""
+    mgr = _make_manager()
+    cfg = {"segments": [{"lanSegment": "lan-1", "bgpAggregations": [{"prefix": "10.0.0.0/24"}]}]}
+    assert mgr._validate_device_config(cfg, {"segments": {"lan-1": {}}}) == set()
+
+
+@pytest.mark.parametrize("action", ["delete", "detach"])
+def test_validate_filters_and_interface_skipped_on_delete_and_detach(action) -> None:
+    """Routing-policy and localInterface checks are not applied on delete/detach, so an unknown
+    policy or absent interface there must not fail the operation."""
+    mgr = _make_manager()
+    mgr.gsdk.get_global_routing_policy_id.return_value = None
+    neighbor = {
+        "remoteIpv4Address": "10.1.1.1",
+        "ipv4InboundFilter": "missing-policy",   # unknown -- would fail on configure
+        "localInterface": "GigabitEthernet9",    # absent -- would fail on configure
+    }
+    mgr._validate_neighbor(neighbor, "lan-1", {}, action)  # must not raise

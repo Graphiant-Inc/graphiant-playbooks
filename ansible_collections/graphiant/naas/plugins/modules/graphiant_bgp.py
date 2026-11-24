@@ -69,6 +69,14 @@ notes:
   - "  or removing an MD5 password resets the BGP session. The secret is redacted in logs and in C(--diff)."
   - "  Because C(absent) is the removal sentinel (matched case-insensitively after trimming spaces, so"
   - "  C(Absent) or C( ABSENT ) also remove it), it cannot be used as a literal MD5 password."
+  - "Validation: before anything is applied, the module validates references that would otherwise"
+  - "  only fail on a real push, so they fail fast with a clear message -- including under check"
+  - "  mode. On configure each segment's C(lanSegment) must be configured on this edge, each"
+  - "  neighbor's routing-policy filters must exist as global BGP filters, and its C(localInterface)"
+  - "  must exist on the device and be attached to that LAN segment. A segment no longer on the edge"
+  - "  is skipped as a no-op rather than failing when nothing is being added to it (deconfigure,"
+  - "  detach, or a configure entry whose neighbors/aggregations are all C(state=absent)), so"
+  - "  teardown order (removing LAN segments before BGP) does not matter."
   - "Config-file fields use camelCase (e.g. C(remoteIpv4Address), C(peerAs), C(lanSegment), C(bgpAggregations))."
   - "  The original snake_case field names (C(remote_ipv4_address), C(peer_as), ...) are still accepted as"
   - "  aliases for backward compatibility; when both forms are given the camelCase value wins."
@@ -142,7 +150,9 @@ attributes:
       The module fetches each device's current BGP state and compares it against the desired
       configuration. In check mode the same comparison runs, but the config push is skipped;
       V(changed) reflects whether a push would have occurred. Devices already in the desired
-      state are reported under RV(skipped_devices) and do not count as changes.
+      state are reported under RV(skipped_devices) and do not count as changes. The desired
+      config is also validated in check mode, so a bad value fails the dry run with a clear
+      message instead of only being caught on a real apply.
   diff_mode:
     description: Supports diff mode; shows per-device before/after BGP state when run with C(--diff).
     support: full
