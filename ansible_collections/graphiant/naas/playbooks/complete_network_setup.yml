@@ -248,6 +248,24 @@
           skipped_devices={{ bgp_peering_result.skipped_devices | default([]) }}
       tags: ['bgp', 'peering']
 
+    - name: Detach policies from BGP peers
+      graphiant.naas.graphiant_bgp:
+        <<: *graphiant_client_params
+        bgp_config_file: "sample_bgp_peering.yaml"
+        operation: "detach_policies"
+        detailed_logs: true
+      register: detach_policies_result
+      tags: ['detach_policies']
+
+    - name: Display detach policies result
+      ansible.builtin.debug:
+        msg: |
+          {{ detach_policies_result.msg }}
+          changed={{ detach_policies_result.changed }}
+          configured_devices={{ detach_policies_result.configured_devices | default([]) }}
+          skipped_devices={{ detach_policies_result.skipped_devices | default([]) }}
+      tags: ['detach_policies']
+
     - name: Deconfigure BGP peering
       graphiant.naas.graphiant_bgp:
         <<: *graphiant_client_params
