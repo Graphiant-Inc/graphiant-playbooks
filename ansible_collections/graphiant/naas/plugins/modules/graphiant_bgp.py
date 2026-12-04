@@ -126,7 +126,7 @@ options:
   vault_bgp_peering_md5_passwords:
     description:
       - Dict of device name to BGP neighbor address to MD5 password (configure only).
-      - Fills a neighbor's MD5 password from Ansible Vault only when C(md5Password) is null/absent
+      - Fills a neighbor's MD5 password from Ansible Vault only when C(md5Password) is null/omitted
         in the config file; a non-null value in the config always wins.
       - Pass from playbook vars loaded from an encrypted I(vault_secrets.yml); secrets stay in memory.
       - Keys must match the device name and the neighbor C(remoteIpv4Address) in the BGP config.
@@ -185,7 +185,7 @@ EXAMPLES = r"""
     host: "{{ graphiant_host }}"
     username: "{{ graphiant_username }}"
     password: "{{ graphiant_password }}"
-    # Leave md5Password null/absent in the config; vault fills it per device -> neighbor address.
+    # Leave md5Password null/omitted in the config; vault fills it per device -> neighbor address.
     vault_bgp_peering_md5_passwords: "{{ vault_bgp_peering_md5_passwords | default({}) }}"
   register: bgp_result
 

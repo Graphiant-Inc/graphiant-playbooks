@@ -2491,7 +2491,7 @@ segments:
 
 ## BGP Configuration
 
-**Vault (MD5 passwords):** leave a neighbor's `md5Password` null/absent in the config and pass `vault_bgp_peering_md5_passwords` (configure only, `no_log: true`) keyed by device name → neighbor `remoteIpv4Address`; the vault value fills it in memory, a non-null config value always wins, and the password is redacted in logs and `--diff`. See `configs/vault_secrets.yml.example`.
+**Vault (MD5 passwords):** leave a neighbor's `md5Password` null/omitted in the config and pass `vault_bgp_peering_md5_passwords` (configure only, `no_log: true`) keyed by device name → neighbor `remoteIpv4Address`; the vault value fills it in memory, a non-null config value always wins, and the password is redacted in logs and `--diff`. See `configs/vault_secrets.yml.example`.
 
 **Idempotency:** All operations read each device's live BGP state via `get_device_info` and compare it — per LAN segment — against the desired neighbors, `bgpAggregations`, and device-level `routePolicies`. Devices already in the desired state are skipped (reported under `skipped_devices`); only devices that differ are pushed (reported under `configured_devices`), and `changed` reflects whether any device was actually pushed. For a neighbor or aggregation that already exists on the device, only the fields set in the config are compared and pushed — a partial update never resets unspecified fields (timers, BFD, communities, or an aggregation's other flag), and the built-in defaults are applied only when the entry is new. `deconfigure` reports a change only when a listed neighbor/aggregation still exists; `detach_policies` touches only routing-policy attachments and reports a change only when a policy is still attached — it nulls the named filter fields (or all four IPv4/IPv6 inbound/outbound policies for a neighbor that lists no filter fields) and leaves timers, BFD and other settings alone, and detaching or deleting a neighbor that is not present on the device is a no-op. A neighbor's BGP MD5 password is part of the comparison — the device GET returns the configured value, so it is pushed only when it changes (and is redacted in logs and `--diff`); set `md5Password: absent` to remove an existing password (omitting the field leaves it unchanged).
 
@@ -2510,7 +2510,7 @@ With `--check`, nothing is pushed; state is still read and would-be payloads are
     detailed_logs: true
 ```
 
-With neighbor MD5 passwords from Ansible Vault (leave `md5Password` null/absent in the config; the vault fills it in memory only):
+With neighbor MD5 passwords from Ansible Vault (leave `md5Password` null/omitted in the config; the vault fills it in memory only):
 
 ```yaml
 - name: Load BGP MD5 passwords from Ansible Vault
