@@ -226,7 +226,7 @@ class BGPManager(BaseManager):
             action (str): One of "add", "delete", or "detach".
             device_name (str, optional): Owning device, used for the vault MD5 lookup.
             vault_md5_passwords (dict, optional): ``{device: {remoteAddress: md5}}`` from Ansible
-                Vault. Fills a neighbor's MD5 password only when the YAML leaves it null/absent.
+                Vault. Fills a neighbor's MD5 password only when the YAML leaves it null/omitted.
             is_new (bool): True when the neighbor does not yet exist on the device. Only then
                 are the per-field defaults and the create-time scaffolding (``enabled``, ``state``,
                 ``bgpType``, ``maxPrefixValue``) sent. For an existing neighbor the payload carries
@@ -848,7 +848,7 @@ class BGPManager(BaseManager):
             action: One of "add" (configure), "delete" (deconfigure), or
                 "detach" (detach policies).
             vault_bgp_peering_md5_passwords (dict, optional): ``{device: {remoteAddress: md5}}`` from Ansible
-                Vault; fills a neighbor's MD5 password when the YAML leaves it null/absent.
+                Vault; fills a neighbor's MD5 password when the YAML leaves it null/omitted.
 
         Returns:
             dict: Result with ``changed``, ``configured_devices``,
@@ -939,7 +939,7 @@ class BGPManager(BaseManager):
         """Configure BGP neighbors, aggregations, and attach routing policies (idempotent).
 
         ``vault_bgp_peering_md5_passwords`` (``{device: {remoteAddress: md5}}``) fills a neighbor's MD5
-        password from Ansible Vault when the YAML leaves it null/absent (YAML wins otherwise).
+        password from Ansible Vault when the YAML leaves it null/omitted (YAML wins otherwise).
         """
         return self.apply(
             config_yaml_file, action="add", vault_bgp_peering_md5_passwords=vault_bgp_peering_md5_passwords

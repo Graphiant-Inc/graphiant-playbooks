@@ -112,6 +112,25 @@ def test_redact_sensitive_for_log_by_key_name() -> None:
     assert payload["edge"]["localWebServerPassword"] == "ReplaceMe1"
 
 
+def test_redact_sensitive_for_log_keeps_unset_secret_visible() -> None:
+    """A removal/blank secret (None or "") stays visible so a cleared password logs as null/""
+    instead of a misleading '********'; only a real value is masked."""
+    payload = {
+        "neighbors": {
+            "10.0.0.1": {"md5Password": {"md5Password": None}},   # removal -> null sent
+            "10.0.0.2": {"md5Password": {"md5Password": ""}},     # blank
+            "10.0.0.3": {"md5Password": {"md5Password": "real-secret"}},
+        }
+    }
+    redacted = redact_sensitive_for_log(payload)
+    # A wrapper with no real value (removal/blank) stays visible so the log shows null/"";
+    # a wrapper carrying a real secret is masked whole to '********'.
+    assert redacted["neighbors"]["10.0.0.1"]["md5Password"] == {"md5Password": None}
+    assert redacted["neighbors"]["10.0.0.2"]["md5Password"] == {"md5Password": ""}
+    assert redacted["neighbors"]["10.0.0.3"]["md5Password"] == "********"
+    assert "real-secret" not in str(redacted)
+
+
 def test_format_config_payload_for_log() -> None:
     text = format_config_payload_for_log({"localWebServerPassword": "ReplaceMe1"})
     assert "ReplaceMe1" not in text

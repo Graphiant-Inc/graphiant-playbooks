@@ -30,35 +30,53 @@ _SENSITIVE_LOG_KEYS = frozenset(
 )
 
 
-def redact_sensitive_for_log(value: Any) -> Any:
-    """
-    Return a deep copy of ``value`` with known secret field names replaced for logging.
-
-    Redaction is by JSON key name (Graphiant API / config fields), not by vault values.
-    Does not modify the original object; safe to use on ``to_dict()`` output before ``LOG.info``.
-    """
-    if isinstance(value, dict):
-        return {
-            key: ("********" if key in _SENSITIVE_LOG_KEYS else redact_sensitive_for_log(item))
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [redact_sensitive_for_log(item) for item in value]
-    return value
-
-
 _REDACTED = "********"
 _REDACTED_CHANGED = "******** (changed)"
 
 
 def _secret_unset(value: Any) -> bool:
-    """A secret is 'not set' when it is absent/None/empty -- those stay visible in a diff
-    (rendered as-is) instead of being masked, so a first-time add reads as a real change."""
+    """A secret is 'not set' when it is absent/None/empty -- those stay visible (rendered as-is)
+    instead of being masked, so a removal (None/"") or a first-time add reads as a real change."""
     return value is None or value == ""
 
 
+def _secret_present(value: Any) -> bool:
+    """True if ``value`` carries any real (set) secret scalar, recursing into dicts/lists."""
+    if isinstance(value, dict):
+        return any(_secret_present(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_secret_present(item) for item in value)
+    return not _secret_unset(value)
+
+
 def _mask_secret(value: Any) -> Any:
+    """Mask a secret for logging: a real scalar becomes '********'; a 'not set' scalar (None/"")
+    stays visible, so a removal logs as null rather than a misleading '********'. A dict/list value
+    (e.g. the ``{"md5Password": <scalar>}`` nullable wrapper the API uses) is masked to '********'
+    when it carries any real value, and left as-is when every value is 'not set' -- so a removal
+    stays visible and a real value never leaks (the whole wrapper is hidden, inner keys and all)."""
+    if isinstance(value, (dict, list)):
+        return _REDACTED if _secret_present(value) else value
     return value if _secret_unset(value) else _REDACTED
+
+
+def redact_sensitive_for_log(value: Any) -> Any:
+    """
+    Return a deep copy of ``value`` with known secret field names masked for logging.
+
+    Redaction is by JSON key name (Graphiant API / config fields), not by vault values. A real
+    secret value is masked to ``'********'``; a 'not set' value (``None`` or ``""``) is left
+    visible, so a removal payload (for example ``md5Password: null``) is logged as ``null``, not
+    ``'********'``. Does not modify the original object; safe on ``to_dict()`` output before ``LOG.info``.
+    """
+    if isinstance(value, dict):
+        return {
+            key: (_mask_secret(item) if key in _SENSITIVE_LOG_KEYS else redact_sensitive_for_log(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_sensitive_for_log(item) for item in value]
+    return value
 
 
 def redact_sensitive_diff_pair(before: Any, after: Any) -> tuple:

@@ -29,6 +29,24 @@
 # (ipv4InboundFilter, ipv4OutboundFilter, ipv6InboundFilter,
 # ipv6OutboundFilter) to `absent` to detach just that routing policy while
 # keeping the neighbor. Omitting the field leaves the attached policy unchanged.
+#
+# MD5 password (md5Password): per-neighbor BGP MD5 authentication.
+#   - Set a value       -> configure or change the password. It is compared
+#                          against the device and pushed only when it differs,
+#                          so re-running is idempotent (no perpetual change).
+#   - Omit / null / ""   -> leave any existing password unchanged. A blank value
+#                          (e.g. an undefined Jinja variable that renders to "")
+#                          is treated the same as omitting the field, so a run
+#                          never pushes an empty password by accident.
+#   - `absent`           -> remove the password from the neighbor. Because
+#                          `absent` is the removal sentinel (case-insensitive,
+#                          spaces trimmed), it cannot be a literal password.
+#   Ansible Vault: leave md5Password null/omitted and supply
+#   vault_bgp_peering_md5_passwords: {device: {neighborAddress: pwd}} (configure
+#   only) to fill it in memory; a non-null config value always wins.
+#   Changing or removing a password resets the BGP session. The value is
+#   redacted in logs and in --diff (a change shows as '******** (changed)',
+#   a removal as the old '********' going to null).
 # ============================================================
 
 bgpPeering:
