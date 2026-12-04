@@ -288,7 +288,7 @@ attributes:
       RV(skipped_devices)) when resolvable, otherwise just the requested release channel name.
 requirements:
   - python >= 3.7
-  - graphiant-sdk >= 26.10.0
+  - graphiant-sdk >= 26.11.0
   - >-
     tabulate (optional; logs a pre-change device table with C(detailed_logs=true) when installed)
 seealso:

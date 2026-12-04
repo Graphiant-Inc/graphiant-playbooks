@@ -149,7 +149,7 @@ attributes:
 
 requirements:
   - python >= 3.7
-  - graphiant-sdk >= 26.10.0
+  - graphiant-sdk >= 26.11.0
 
 seealso:
   - module: graphiant.naas.graphiant_interfaces
