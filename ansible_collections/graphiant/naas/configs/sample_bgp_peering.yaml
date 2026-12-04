@@ -54,8 +54,12 @@ bgpPeering:
               remotePrivateAs: false
               allowAsIn: 1
               # sendCommunity: true
-              # md5Password: "mustchangeme"   # leave null/absent to fill from Ansible Vault
-              #                                # (vault_bgp_peering_md5_passwords: {device: {address: pwd}})
+              # md5Password: "mustchangeme"   # omit or set null to fill from Ansible Vault
+              #                                # (vault_bgp_peering_md5_passwords: {device: {address: pwd}}).
+              #                                # Pushed only when it differs from the device; omitting it
+              #                                # leaves any existing password unchanged. Changing it resets
+              #                                # the BGP session. Set to `absent` to remove an existing
+              #                                # password from the neighbor.
               bfd: true
               minimumInterval: 1200 # in milliseconds, Range: 250-30000 (default: 1000)
               localMultiplier: 4 # Range: 1-255 (default: 3)

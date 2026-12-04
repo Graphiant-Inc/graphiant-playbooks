@@ -47,6 +47,57 @@ def redact_sensitive_for_log(value: Any) -> Any:
     return value
 
 
+_REDACTED = "********"
+_REDACTED_CHANGED = "******** (changed)"
+
+
+def _secret_unset(value: Any) -> bool:
+    """A secret is 'not set' when it is absent/None/empty -- those stay visible in a diff
+    (rendered as-is) instead of being masked, so a first-time add reads as a real change."""
+    return value is None or value == ""
+
+
+def _mask_secret(value: Any) -> Any:
+    return value if _secret_unset(value) else _REDACTED
+
+
+def redact_sensitive_diff_pair(before: Any, after: Any) -> tuple:
+    """Redact secrets in a ``before``/``after`` diff pair so a *changed* or *added* secret
+    stays visible as a change without revealing either value.
+
+    Walks both sides in parallel. For a sensitive key (``_SENSITIVE_LOG_KEYS``):
+      - set on both sides and differing -> ``before`` ``'********'``, ``after`` ``'******** (changed)'``
+      - set on both sides and equal -> both ``'********'``
+      - set on one side only -> that side ``'********'``, the other left as-is (``null``/absent),
+        so an add or a removal renders as a real change.
+
+    A plain single-side ``redact_sensitive_for_log`` masks both sides to the same ``'********'``,
+    which hides a secret-only change entirely (the whole before/after collapses to equal). Use this
+    for the ``--diff`` before/after; keep ``redact_sensitive_for_log`` for one-sided payload logging.
+    """
+    if isinstance(before, dict) and isinstance(after, dict):
+        red_before: Dict[str, Any] = {}
+        red_after: Dict[str, Any] = {}
+        for key, item in before.items():
+            if key in _SENSITIVE_LOG_KEYS:
+                red_before[key] = _mask_secret(item)
+            elif key in after:
+                red_before[key] = redact_sensitive_diff_pair(item, after[key])[0]
+            else:
+                red_before[key] = redact_sensitive_for_log(item)
+        for key, item in after.items():
+            if key in _SENSITIVE_LOG_KEYS:
+                both_set = key in before and not _secret_unset(before[key]) and not _secret_unset(item)
+                changed = both_set and before[key] != item
+                red_after[key] = _REDACTED_CHANGED if changed else _mask_secret(item)
+            elif key in before:
+                red_after[key] = redact_sensitive_diff_pair(before[key], item)[1]
+            else:
+                red_after[key] = redact_sensitive_for_log(item)
+        return red_before, red_after
+    return redact_sensitive_for_log(before), redact_sensitive_for_log(after)
+
+
 def format_config_payload_for_log(payload: Any) -> str:
     """Format a config payload dict for ``LOG.info`` without logging secret values."""
     return json.dumps(redact_sensitive_for_log(payload), indent=2)
