@@ -9,6 +9,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from ansible_collections.graphiant.naas.plugins.module_utils.libs.bgp_manager import BGPManager
+from ansible_collections.graphiant.naas.plugins.module_utils.libs.device_config_common import (
+    redact_sensitive_diff_pair,
+)
 from ansible_collections.graphiant.naas.plugins.module_utils.libs.exceptions import ConfigurationError
 
 
@@ -1015,3 +1018,173 @@ def test_device_diff_ebgp_multipath_change_only_when_state_differs() -> None:
 
     on = {"segments": [{"name": "lan-1", "bgpMultipath": {"enabled": True}}]}
     assert mgr._device_diff(payload, on, action="add")[0] is False
+
+
+# --- MD5 password comparison ------------------------------------------------
+
+def test_device_diff_md5_change_when_password_differs() -> None:
+    """The device GET returns md5Password, so a changed password is detected and pushed."""
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": "new-secret"}
+    device_dict = _device_dict(neighbors=[_get_neighbor(md5Password="old-secret")])
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    assert mgr._device_diff(payload, device_dict, action="add")[0] is True
+
+
+def test_device_diff_md5_no_change_when_password_matches() -> None:
+    """An unchanged password on an existing neighbor is a no-op (idempotent, no perpetual change)."""
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": "same-secret"}
+    device_dict = _device_dict(neighbors=[_get_neighbor(md5Password="same-secret")])
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    assert mgr._device_diff(payload, device_dict, action="add")[0] is False
+
+
+def test_device_diff_md5_change_when_added_to_existing_neighbor() -> None:
+    """Adding a password to an existing neighbor that has none is detected."""
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": "brand-new"}
+    device_dict = _device_dict(neighbors=[_get_neighbor()])  # no md5 on device
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    assert mgr._device_diff(payload, device_dict, action="add")[0] is True
+
+
+def test_device_diff_md5_redacted_in_diff() -> None:
+    """The md5 value never appears in the before/after diff -- it's redacted by key name."""
+    from ansible_collections.graphiant.naas.plugins.module_utils.libs.device_config_common import (
+        redact_sensitive_for_log,
+    )
+
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": "new-secret"}
+    device_dict = _device_dict(neighbors=[_get_neighbor(md5Password="old-secret")])
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    _changed, before, after = mgr._device_diff(payload, device_dict, action="add")
+    redacted = redact_sensitive_for_log({"before": before, "after": after})
+    assert "new-secret" not in str(redacted)
+    assert "old-secret" not in str(redacted)
+
+
+# --- md5 password stays visible in --diff (pair-aware redaction) -------------
+
+def test_redact_diff_pair_changed_secret_is_visible_without_leaking() -> None:
+    """A changed secret must render as a difference (so --diff shows it) while never exposing
+    either value -- a plain single-side redact masks both to '********' and hides the change."""
+    before, after = redact_sensitive_diff_pair({"md5Password": "old"}, {"md5Password": "new"})
+    assert before["md5Password"] == "********"
+    assert after["md5Password"] == "******** (changed)"
+    assert before != after  # the whole point: the diff is not collapsed to equal
+    assert "old" not in str((before, after)) and "new" not in str((before, after))
+
+
+def test_redact_diff_pair_added_secret_is_visible() -> None:
+    """Adding a password where the device had none shows as an add (None -> redacted), not as
+    an unchanged '********' on both sides."""
+    before, after = redact_sensitive_diff_pair({"md5Password": None}, {"md5Password": "brand-new"})
+    assert before["md5Password"] is None
+    assert after["md5Password"] == "********"
+    assert before != after
+
+
+def test_redact_diff_pair_unchanged_secret_collapses_to_equal() -> None:
+    """An unchanged password reads as no change -- both sides '********', nothing in the diff."""
+    before, after = redact_sensitive_diff_pair({"md5Password": "same"}, {"md5Password": "same"})
+    assert before["md5Password"] == after["md5Password"] == "********"
+
+
+def test_device_diff_md5_only_change_renders_visible_diff() -> None:
+    """End to end: when only the password differs, the redacted before/after still differ for
+    that neighbor, so Ansible --diff shows the change."""
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": "new-secret"}
+    device_dict = _device_dict(neighbors=[_get_neighbor(md5Password="old-secret")])
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    changed, before, after = mgr._device_diff(payload, device_dict, action="add")
+    assert changed is True
+    red_before, red_after = redact_sensitive_diff_pair(before, after)
+    nb = red_before["segments"]["lan-1"]["bgpNeighbors"]["10.1.1.1"]
+    na = red_after["segments"]["lan-1"]["bgpNeighbors"]["10.1.1.1"]
+    assert nb["md5Password"] == "********"
+    assert na["md5Password"] == "******** (changed)"
+    assert nb != na
+    assert "new-secret" not in str((red_before, red_after))
+    assert "old-secret" not in str((red_before, red_after))
+
+
+# --- md5 password removal (the `absent` sentinel) ---------------------------
+
+def test_build_neighbor_md5_absent_sends_explicit_null() -> None:
+    """`md5Password: absent` builds an explicit null the device clears, not the literal 'absent'."""
+    mgr = _make_manager()
+    config = {"segments": [{"lanSegment": "lan-1",
+                            "neighbors": [{"remoteIpv4Address": "10.1.1.1", "peerAs": 65001,
+                                           "md5Password": "absent"}]}]}
+    neighbor = mgr._build_device_payload(config, "add")["segments"]["lan-1"]["bgpNeighbors"][
+        "10.1.1.1"
+    ]["neighbor"]
+    assert neighbor["md5Password"] == {"md5Password": None}
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_build_neighbor_md5_blank_is_treated_as_omitted(blank) -> None:
+    """A blank md5Password (e.g. an undefined Jinja var -> "") is treated like an omitted field:
+    no md5Password is sent, so an empty password is never pushed and any existing one is kept."""
+    mgr = _make_manager()
+    config = {"segments": [{"lanSegment": "lan-1",
+                            "neighbors": [{"remoteIpv4Address": "10.1.1.1", "peerAs": 65001,
+                                           "md5Password": blank}]}]}
+    neighbor = mgr._build_device_payload(config, "add")["segments"]["lan-1"]["bgpNeighbors"][
+        "10.1.1.1"
+    ]["neighbor"]
+    assert "md5Password" not in neighbor
+
+
+def test_device_diff_md5_blank_noop_when_password_present() -> None:
+    """A blank value leaves an existing password untouched -- no change, nothing pushed."""
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": ""}
+    device_dict = _device_dict(neighbors=[_get_neighbor(md5Password="keep-me")])
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    assert mgr._device_diff(payload, device_dict, action="add")[0] is False
+
+
+def test_device_diff_md5_remove_when_password_present() -> None:
+    """Removing a password a neighbor has is a change that gets pushed."""
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": "absent"}
+    device_dict = _device_dict(neighbors=[_get_neighbor(md5Password="old-secret")])
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    assert mgr._device_diff(payload, device_dict, action="add")[0] is True
+
+
+def test_device_diff_md5_remove_noop_when_already_none() -> None:
+    """Removing a password a neighbor doesn't have is idempotent (no perpetual change)."""
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": "absent"}
+    device_dict = _device_dict(neighbors=[_get_neighbor()])  # no md5 on device
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    assert mgr._device_diff(payload, device_dict, action="add")[0] is False
+
+
+def test_device_diff_md5_removal_renders_visible_diff() -> None:
+    """Removal shows in --diff as the old (redacted) password going to null, without leaking it."""
+    mgr = _make_manager()
+    cfg = {"remoteIpv4Address": "10.1.1.1", "peerAs": 65001, "md5Password": "absent"}
+    device_dict = _device_dict(neighbors=[_get_neighbor(md5Password="old-secret")])
+    payload = mgr._build_device_payload({"segments": [{"lanSegment": "lan-1", "neighbors": [cfg]}]},
+                                        "add", device_dict=device_dict)
+    _changed, before, after = mgr._device_diff(payload, device_dict, action="add")
+    red_before, red_after = redact_sensitive_diff_pair(before, after)
+    nb = red_before["segments"]["lan-1"]["bgpNeighbors"]["10.1.1.1"]
+    na = red_after["segments"]["lan-1"]["bgpNeighbors"]["10.1.1.1"]
+    assert nb["md5Password"] == "********"
+    assert na["md5Password"] is None
+    assert "old-secret" not in str((red_before, red_after))

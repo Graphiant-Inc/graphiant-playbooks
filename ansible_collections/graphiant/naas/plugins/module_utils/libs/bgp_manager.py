@@ -13,14 +13,19 @@ Config lives under:
 Idempotency: configure/deconfigure/detach_policies each fetch the device's current
 state via get_device_info and compare the intended change (per segment + neighbor /
 aggregation) against what is already on the device. If the desired state already
-matches, the config push for that device is skipped. Note: BGP MD5 passwords are
-excluded from the comparison because the GET API never returns the secret value.
+matches, the config push for that device is skipped. A neighbor's MD5 password is
+part of that comparison -- the device GET returns it, so it is pushed only when the
+configured value differs -- and it is redacted in the logged diff.
 """
 
 from typing import Any, Dict
 
 from .base_manager import BaseManager
-from .device_config_common import fetch_device_by_name, new_apply_result, redact_sensitive_for_log
+from .device_config_common import (
+    fetch_device_by_name,
+    new_apply_result,
+    redact_sensitive_diff_pair,
+)
 from .logger import setup_logger
 from .exceptions import ConfigurationError, DeviceNotFoundError
 
@@ -282,8 +287,17 @@ class BGPManager(BaseManager):
             ipv6_family["outboundPolicy"] = ipv6_outbound
 
         # MD5 password: YAML wins if non-null; otherwise fill from vault (device -> remoteAddress).
+        # The sentinel ``absent`` removes any configured password (an explicit null the device
+        # clears). Omitting the field, leaving it null, or a blank value (e.g. an undefined Jinja
+        # variable rendering to "") leaves the current password unchanged -- and lets vault fill it --
+        # so a configure never drops a password by accident or pushes an empty one.
         md5_password = neighbor.get("md5Password")
-        if md5_password is None and vault_md5_passwords and device_name:
+        if isinstance(md5_password, str) and md5_password.strip() == "":
+            md5_password = None
+        md5_remove = isinstance(md5_password, str) and md5_password.strip().lower() == "absent"
+        if md5_remove:
+            md5_password = None
+        elif md5_password is None and vault_md5_passwords and device_name:
             md5_password = (vault_md5_passwords.get(device_name) or {}).get(neighbor.get("remoteIpv4Address"))
             if md5_password:
                 LOG.debug(
@@ -342,9 +356,12 @@ class BGPManager(BaseManager):
             if bfd:
                 payload["bfd"] = {"bfd": bfd}
 
-        # MD5 is write-only: send it only when we actually have a value, so a configure
-        # without a password never overwrites an existing one with null.
-        if md5_password is not None:
+        # MD5 is write-only. Send a value to set/replace it, or an explicit null to remove it
+        # (the ``absent`` sentinel). Omit it entirely to leave the existing password unchanged, so
+        # a configure without a password never overwrites one with null.
+        if md5_remove:
+            payload["md5Password"] = {"md5Password": None}
+        elif md5_password is not None:
             payload["md5Password"] = {"md5Password": md5_password}
 
         if neighbor.get("peerAs"):
@@ -571,6 +588,10 @@ class BGPManager(BaseManager):
         allow = (neighbor.get("allowAsIn") or {}).get("count")
         if allow is not None:
             normalized["allowAsIn"] = allow
+        # MD5 is comparable: the device GET echoes the configured value, so include it only
+        # when the user supplied one. The key is redacted in the logged diff.
+        if "md5Password" in neighbor:
+            normalized["md5Password"] = (neighbor["md5Password"] or {}).get("md5Password")
 
         if "bfd" in neighbor:
             bfd = neighbor["bfd"]["bfd"]
@@ -615,6 +636,10 @@ class BGPManager(BaseManager):
         allow = neighbor.get("allowAsIn")
         if allow is not None:
             normalized["allowAsIn"] = allow
+        # The device GET returns md5Password as plaintext; include it so it can be compared
+        # against the desired value (included only when the user supplied one).
+        if neighbor.get("md5Password") is not None:
+            normalized["md5Password"] = neighbor["md5Password"]
 
         # Emit the sub-fields independently of ``enabled`` so they compare symmetrically with the
         # desired side when the config asserts only a BFD sub-field.
@@ -870,12 +895,16 @@ class BGPManager(BaseManager):
                             result["skipped_devices"].append(device_name)
                             continue
 
+                        # Pair-aware redaction so a changed/added md5Password stays visible in
+                        # --diff (masking both sides to the same '********' would hide a
+                        # secret-only change, the exact case the comparison still reports changed).
+                        red_before, red_after = redact_sensitive_diff_pair(before, after)
                         result["diff_plan"].append(
                             {
                                 "device": device_name,
                                 "branch": "edge.segments",
-                                "before": redact_sensitive_for_log(before),
-                                "after": redact_sensitive_for_log(after),
+                                "before": red_before,
+                                "after": red_after,
                             }
                         )
                         output_config[device_id] = {"device_id": device_id, "edge": config_payload}
