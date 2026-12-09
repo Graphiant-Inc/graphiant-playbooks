@@ -15,6 +15,8 @@ from ansible_collections.graphiant.naas.plugins.module_utils.libs.device_config_
     device_not_found_message,
     fetch_device_by_name,
     format_config_payload_for_log,
+    interface_names_from_device,
+    lan_segment_names_from_device,
     load_device_list_yaml_config,
     missing_devices_message,
     normalized_device_type,
@@ -180,3 +182,47 @@ def test_apply_module_diff_no_diff_when_details_empty() -> None:
     exit_payload: dict = {}
     apply_module_diff(module, exit_payload, {})
     assert "diff" not in exit_payload
+
+
+@pytest.mark.parametrize(
+    "device_dict",
+    [
+        {"segments": [{"name": "lan-1"}, {"name": " lan-2 "}, {"name": ""}, "junk"]},
+        {"segments": {"lan-1": {}, "lan-2": {}}},
+    ],
+)
+def test_lan_segment_names_from_device(device_dict) -> None:
+    assert lan_segment_names_from_device(device_dict) == frozenset({"lan-1", "lan-2"})
+
+
+@pytest.mark.parametrize("device_dict", [None, {}, {"segments": None}, "bad"])
+def test_lan_segment_names_from_device_empty(device_dict) -> None:
+    assert lan_segment_names_from_device(device_dict) == frozenset()
+
+
+def test_interface_names_from_device_list_and_dict_subinterfaces() -> None:
+    device_dict = {
+        "interfaces": [
+            {"name": "GigabitEthernet3", "subinterfaces": [{"name": "GigabitEthernet3.100"}, {"vlan": 200}]},
+            {"name": "GigabitEthernet5", "subinterfaces": {"300": {}, "400": {"name": "Gi5-custom"}}},
+            {"name": "GigabitEthernet4"},
+            "junk",
+        ]
+    }
+    assert interface_names_from_device(device_dict) == frozenset(
+        {
+            "GigabitEthernet3",
+            "GigabitEthernet3.100",
+            "GigabitEthernet3.200",
+            "GigabitEthernet5",
+            "GigabitEthernet5.300",
+            "GigabitEthernet5.400",
+            "Gi5-custom",
+            "GigabitEthernet4",
+        }
+    )
+
+
+@pytest.mark.parametrize("device_dict", [None, {}, {"interfaces": None}])
+def test_interface_names_from_device_empty(device_dict) -> None:
+    assert interface_names_from_device(device_dict) == frozenset()

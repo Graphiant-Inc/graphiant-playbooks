@@ -201,6 +201,61 @@ def fetch_device_by_name(gsdk: Any, device_name: str, enterprise_name: str) -> T
     return device_id, device_dict
 
 
+def lan_segment_names_from_device(device_dict: Any) -> frozenset:
+    """
+    LAN segment names configured on an edge, from the device GET's top-level ``segments``.
+
+    Accepts both shapes the GET can return: a list of ``{"name": ...}`` objects or a dict
+    keyed by segment name.
+    """
+    names: set = set()
+    segments = device_dict.get("segments") if isinstance(device_dict, dict) else None
+    if isinstance(segments, dict):
+        names.update(nm for nm in (coerce_str(k) for k in segments) if nm)
+    elif isinstance(segments, list):
+        for seg in segments:
+            if isinstance(seg, dict):
+                nm = coerce_str(seg.get("name"))
+                if nm:
+                    names.add(nm)
+    return frozenset(names)
+
+
+def interface_names_from_device(device_dict: Any) -> frozenset:
+    """
+    Main interface and subinterface names on an edge, from the device GET's top-level
+    ``interfaces``. Subinterfaces are reported as their own ``name`` when set, otherwise as
+    ``<parent>.<vlan>``; ``subinterfaces`` may be a dict keyed by VLAN or a list.
+    """
+    names: set = set()
+    interfaces = device_dict.get("interfaces") if isinstance(device_dict, dict) else None
+    for iface in interfaces or []:
+        if not isinstance(iface, dict):
+            continue
+        parent = coerce_str(iface.get("name"))
+        if parent:
+            names.add(parent)
+        subs = iface.get("subinterfaces")
+        if isinstance(subs, dict):
+            for vlan_key, sub in subs.items():
+                if parent and vlan_key is not None:
+                    names.add(f"{parent}.{vlan_key}")
+                if isinstance(sub, dict):
+                    sub_nm = coerce_str(sub.get("name"))
+                    if sub_nm:
+                        names.add(sub_nm)
+        elif isinstance(subs, list):
+            for sub in subs:
+                if not isinstance(sub, dict):
+                    continue
+                sub_nm = coerce_str(sub.get("name"))
+                if sub_nm:
+                    names.add(sub_nm)
+                elif parent and sub.get("vlan") is not None:
+                    names.add(f"{parent}.{sub['vlan']}")
+    return frozenset(names)
+
+
 def merge_dict_override(merged: Dict[str, Any], ov: Dict[str, Any]) -> Dict[str, Any]:
     """Default module-param override: shallow merge onto the YAML row."""
     merged.update(ov)
