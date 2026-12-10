@@ -256,6 +256,51 @@ def interface_names_from_device(device_dict: Any) -> frozenset:
     return frozenset(names)
 
 
+_LAN_REF_KEYS = ("lan", "lanSegment", "lan_segment")
+
+
+def _lan_ref_name(obj: Dict[str, Any]) -> Optional[str]:
+    """LAN segment an interface/subinterface dict is attached to (``lan`` may be ``{"name": ...}``)."""
+    for key in _LAN_REF_KEYS:
+        val = obj.get(key)
+        if val is None:
+            continue
+        if isinstance(val, dict):
+            val = val.get("name")
+        nm = coerce_str(val)
+        return nm or None
+    return None
+
+
+def segment_interface_names_from_device(device_dict: Any, seg_name: str) -> frozenset:
+    """
+    Interface and subinterface names on an edge attached to LAN segment ``seg_name``, from the
+    device GET's top-level ``interfaces``. Subinterfaces are reported as ``<parent>.<vlan>``;
+    ``subinterfaces`` may be a list (with ``vlan``) or a dict keyed by VLAN.
+    """
+    names: set = set()
+    interfaces = device_dict.get("interfaces") if isinstance(device_dict, dict) else None
+    for iface in interfaces or []:
+        if not isinstance(iface, dict):
+            continue
+        parent = coerce_str(iface.get("name"))
+        if not parent:
+            continue
+        if _lan_ref_name(iface) == seg_name:
+            names.add(parent)
+        subs = iface.get("subinterfaces")
+        if isinstance(subs, dict):
+            sub_items = list(subs.items())
+        elif isinstance(subs, list):
+            sub_items = [(sub.get("vlan") if isinstance(sub, dict) else None, sub) for sub in subs]
+        else:
+            sub_items = []
+        for vlan, sub in sub_items:
+            if vlan is not None and isinstance(sub, dict) and _lan_ref_name(sub) == seg_name:
+                names.add(f"{parent}.{vlan}")
+    return frozenset(names)
+
+
 def merge_dict_override(merged: Dict[str, Any], ov: Dict[str, Any]) -> Dict[str, Any]:
     """Default module-param override: shallow merge onto the YAML row."""
     merged.update(ov)

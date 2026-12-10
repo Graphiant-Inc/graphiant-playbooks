@@ -12,13 +12,24 @@ it skips the config push for that device.
 
 Deconfigure deletes only the prefixes listed (per segment)
 and skips pushing when those routes are already absent.
+
+Validation: before the diff (so also under check mode), the edge references in the config are
+checked against the device GET -- each ``lanSegment`` must be configured on the edge, and on
+configure each next hop's interface (on that segment, with a ``nextHopAddress``), circuit or
+third-party IPsec tunnel must exist on the edge. Field formats and ranges (prefix, address,
+administrative distance) are left to the SDK.
 """
 
 import json
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from .base_manager import BaseManager
-from .device_config_common import new_apply_result
+from .device_config_common import (
+    interface_names_from_device,
+    lan_segment_names_from_device,
+    new_apply_result,
+    segment_interface_names_from_device,
+)
 from .logger import setup_logger
 from .exceptions import ConfigurationError, DeviceNotFoundError
 
@@ -237,6 +248,112 @@ class StaticRoutesManager(BaseManager):
             out["administrativeDistance"] = {"distance": dist}
         return out
 
+    # --- Pre-apply validation -----------------------------------------------
+    # Edge references the SDK schema cannot see. Checked before the diff so a bad reference fails
+    # fast with a clear message, including under check mode.
+
+    # Blackhole next hop: a valid ``interface`` value that is never in the device's interface list.
+    _BLACKHOLE_INTERFACES = frozenset({"null0"})
+
+    @staticmethod
+    def _device_names(device_dict: Dict[str, Any], key: str) -> List[str]:
+        """Sorted ``name`` values of a top-level device GET list (e.g. ``circuits``, ``ipsecTunnels``)."""
+        names = set()
+        for item in (device_dict or {}).get(key) or []:
+            if isinstance(item, dict) and item.get("name"):
+                names.add(str(item["name"]))
+        return sorted(names)
+
+    def _validate_next_hop(self, nh: Dict[str, Any], ctx: str, seg_name: str, device_dict: Dict[str, Any]) -> None:
+        """Validate one built next hop (configure only) against the device GET."""
+        tunnel = nh.get("thirdPartyIpsecTunnel")
+        if tunnel is not None:
+            tunnels = self._device_names(device_dict, "ipsecTunnels")
+            if str(tunnel) not in tunnels:
+                raise ConfigurationError(
+                    f"{ctx}: thirdPartyIpsecTunnel '{tunnel}' not found on this edge. Create the "
+                    "site-to-site VPN first (e.g. 'site_to_site_vpn.yml --tags create'). "
+                    f"IPsec tunnels on this edge: {tunnels}"
+                )
+            return
+
+        circuit = nh.get("circuit")
+        if circuit is not None:
+            circuits = self._device_names(device_dict, "circuits")
+            if str(circuit) not in circuits:
+                raise ConfigurationError(
+                    f"{ctx}: circuit '{circuit}' not found on this edge. Configure the WAN interface "
+                    "and circuit first (e.g. 'interface_management.yml --tags wan'). "
+                    f"Circuits on this edge: {circuits}"
+                )
+            return
+
+        interface = nh.get("interface")
+        if interface is not None:
+            name = str(interface).strip()
+            if name.lower() in self._BLACKHOLE_INTERFACES:
+                return
+            seg_interfaces = sorted(segment_interface_names_from_device(device_dict, seg_name))
+            if name not in interface_names_from_device(device_dict):
+                raise ConfigurationError(
+                    f"{ctx}: interface '{name}' does not exist on this edge. Configure it as a LAN "
+                    f"interface on segment '{seg_name}' first (e.g. 'interface_management.yml --tags lan'). "
+                    f"Interfaces on segment '{seg_name}': {seg_interfaces}"
+                )
+            if name not in seg_interfaces:
+                raise ConfigurationError(
+                    f"{ctx}: interface '{name}' is not on LAN segment '{seg_name}'. A static route's "
+                    "next-hop interface must be on the route's segment: use one of the interfaces "
+                    f"below, or assign this one to '{seg_name}' first (set its 'lan' and run "
+                    f"'interface_management.yml --tags lan'). Interfaces on segment '{seg_name}': "
+                    f"{seg_interfaces}"
+                )
+            if nh.get("nextHopAddress") in (None, ""):
+                raise ConfigurationError(f"{ctx}: next hop via interface '{name}' requires a 'nextHopAddress'.")
+
+    def _validate_device_payload(
+        self, payload: Dict[str, Any], device_dict: Dict[str, Any], operation: str, device_name: str
+    ) -> Dict[str, Any]:
+        """
+        Validate a device's built static-route payload against the device GET and return the
+        payload to apply.
+
+        - Each segment must be configured on this edge. On configure that is an error. On
+          deconfigure a missing segment is skipped with a warning and dropped from the payload
+          (removing routes from a segment the edge doesn't have is a no-op), so teardown order
+          doesn't matter.
+        - On configure, every next hop's interface/circuit/IPsec tunnel must exist on the edge
+          (see ``_validate_next_hop``). A ``null0`` (blackhole) interface needs nothing.
+        """
+        segments = (payload.get("edge") or {}).get("segments") or {}
+        edge_segments = lan_segment_names_from_device(device_dict)
+        kept: Dict[str, Any] = {}
+        for seg_name, seg_cfg in segments.items():
+            if seg_name not in edge_segments:
+                if operation == "deconfigure":
+                    LOG.warning(
+                        "[static-routes] %s: LAN segment '%s' is not configured on this edge; skipping "
+                        "deconfigure for it (nothing to remove).",
+                        device_name,
+                        seg_name,
+                    )
+                    continue
+                raise ConfigurationError(
+                    f"Device '{device_name}': LAN segment '{seg_name}' is not configured on this edge. "
+                    "Assign a LAN interface on this edge to it first (e.g. 'interface_management.yml "
+                    f"--tags lan'). Segments on this edge: {sorted(edge_segments)}"
+                )
+            if operation == "configure":
+                for prefix, entry in ((seg_cfg or {}).get("staticRoutes") or {}).items():
+                    route = (entry or {}).get("route") or {}
+                    ctx = f"Device '{device_name}', segment '{seg_name}', route {prefix}"
+                    for nh in route.get("nextHops") or []:
+                        self._validate_next_hop(nh, ctx, seg_name, device_dict)
+            kept[seg_name] = seg_cfg
+        if len(kept) == len(segments):
+            return payload
+        return {**payload, "edge": {**payload.get("edge", {}), "segments": kept}}
+
     @staticmethod
     def _build_next_hop(nh: Any) -> Dict[str, Any]:
         if not isinstance(nh, dict):
@@ -396,14 +513,20 @@ class StaticRoutesManager(BaseManager):
                 device_info_dict = gcs_device_info.to_dict()
             except Exception:
                 device_info_dict = gcs_device_info
+
+            device_dict = device_info_dict.get("device") if isinstance(device_info_dict, dict) else None
+            if device_dict is None:
+                device_dict = device_info_dict if isinstance(device_info_dict, dict) else {}
+
+            # Validate edge references before the diff, so a bad reference fails fast even under
+            # check mode; on deconfigure, segments no longer on the edge are dropped here.
+            payload = self._validate_device_payload(payload, device_dict, operation, device_name)
+
             if not self._payload_differs_from_existing(payload, device_info_dict):
                 LOG.info("[static-routes] ✓ No changes needed for %s (ID: %s), skipping", device_name, device_id)
                 result["skipped_devices"].append(device_name)
                 continue
 
-            device_dict = device_info_dict.get("device") if isinstance(device_info_dict, dict) else None
-            if device_dict is None:
-                device_dict = device_info_dict if isinstance(device_info_dict, dict) else {}
             desired_segments = payload.get("edge", {}).get("segments", {})
             before_segments: Dict[str, Any] = {}
             for seg_name in desired_segments:
