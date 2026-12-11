@@ -27,6 +27,7 @@ from .base_manager import BaseManager
 from .device_config_common import (
     interface_names_from_device,
     lan_segment_names_from_device,
+    named_items_from_device,
     new_apply_result,
     segment_interface_names_from_device,
 )
@@ -255,20 +256,20 @@ class StaticRoutesManager(BaseManager):
     # Blackhole next hop: a valid ``interface`` value that is never in the device's interface list.
     _BLACKHOLE_INTERFACES = frozenset({"null0"})
 
-    @staticmethod
-    def _device_names(device_dict: Dict[str, Any], key: str) -> List[str]:
-        """Sorted ``name`` values of a top-level device GET list (e.g. ``circuits``, ``ipsecTunnels``)."""
-        names = set()
-        for item in (device_dict or {}).get(key) or []:
-            if isinstance(item, dict) and item.get("name"):
-                names.add(str(item["name"]))
-        return sorted(names)
+    _device_names = staticmethod(named_items_from_device)
 
     def _validate_next_hop(self, nh: Dict[str, Any], ctx: str, seg_name: str, device_dict: Dict[str, Any]) -> None:
         """Validate one built next hop (configure only) against the device GET."""
         tunnel = nh.get("thirdPartyIpsecTunnel")
         if tunnel is not None:
             tunnels = self._device_names(device_dict, "ipsecTunnels")
+            if not tunnels:
+                raise ConfigurationError(
+                    f"{ctx}: could not validate thirdPartyIpsecTunnel '{tunnel}': no IPsec tunnels were "
+                    "returned for this edge (the device read may have failed, or the edge has no "
+                    "site-to-site VPNs). Retry; if it persists, create the VPN first "
+                    "(e.g. 'site_to_site_vpn.yml --tags create')."
+                )
             if str(tunnel) not in tunnels:
                 raise ConfigurationError(
                     f"{ctx}: thirdPartyIpsecTunnel '{tunnel}' not found on this edge. Create the "
@@ -280,6 +281,12 @@ class StaticRoutesManager(BaseManager):
         circuit = nh.get("circuit")
         if circuit is not None:
             circuits = self._device_names(device_dict, "circuits")
+            if not circuits:
+                raise ConfigurationError(
+                    f"{ctx}: could not validate circuit '{circuit}': no circuits were returned for this "
+                    "edge (the device read may have failed, or the edge has no WAN circuits). Retry; if it "
+                    "persists, configure the WAN circuit first (e.g. 'interface_management.yml --tags wan')."
+                )
             if str(circuit) not in circuits:
                 raise ConfigurationError(
                     f"{ctx}: circuit '{circuit}' not found on this edge. Configure the WAN interface "
@@ -294,7 +301,14 @@ class StaticRoutesManager(BaseManager):
             if name.lower() in self._BLACKHOLE_INTERFACES:
                 return
             seg_interfaces = sorted(segment_interface_names_from_device(device_dict, seg_name))
-            if name not in interface_names_from_device(device_dict):
+            all_interfaces = interface_names_from_device(device_dict)
+            if not all_interfaces:
+                raise ConfigurationError(
+                    f"{ctx}: could not validate interface '{name}': no interfaces were returned for this "
+                    "edge (the device read may have failed). Retry; if it persists, check portal access "
+                    "to the device."
+                )
+            if name not in all_interfaces:
                 raise ConfigurationError(
                     f"{ctx}: interface '{name}' does not exist on this edge. Configure it as a LAN "
                     f"interface on segment '{seg_name}' first (e.g. 'interface_management.yml --tags lan'). "
@@ -327,6 +341,15 @@ class StaticRoutesManager(BaseManager):
         """
         segments = (payload.get("edge") or {}).get("segments") or {}
         edge_segments = lan_segment_names_from_device(device_dict)
+        if segments and not edge_segments:
+            # Every edge has at least its default segments, so an empty list means the device read
+            # failed. Fail on both operations: on deconfigure, treating it as "segment not on the
+            # edge" would silently skip the removal and report no change.
+            raise ConfigurationError(
+                f"Device '{device_name}': could not validate LAN segments: no segments were returned for "
+                "this edge (the device read may have failed). Retry; if it persists, check portal access "
+                "to the device."
+            )
         kept: Dict[str, Any] = {}
         for seg_name, seg_cfg in segments.items():
             if seg_name not in edge_segments:
@@ -517,6 +540,12 @@ class StaticRoutesManager(BaseManager):
             device_dict = device_info_dict.get("device") if isinstance(device_info_dict, dict) else None
             if device_dict is None:
                 device_dict = device_info_dict if isinstance(device_info_dict, dict) else {}
+            if not device_dict:
+                raise ConfigurationError(
+                    f"Device '{device_name}': could not read the device configuration (device GET returned "
+                    "no data), so its static routes could not be validated or compared. Retry; if it "
+                    "persists, check portal access to the device."
+                )
 
             # Validate edge references before the diff, so a bad reference fails fast even under
             # check mode; on deconfigure, segments no longer on the edge are dropped here.

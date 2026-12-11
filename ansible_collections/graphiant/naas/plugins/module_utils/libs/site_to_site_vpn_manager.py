@@ -4,12 +4,25 @@ Site-to-Site VPN Manager for Graphiant Playbooks.
 This module handles Site-to-Site VPN configuration management for Graphiant Playbooks.
 
 Idempotency: create uses get_device_info (device.ipsecTunnels) to get existing S2S VPN;
-skips push when intended config matches existing. Delete uses get_device_info to only delete
-VPNs that exist on the device; skips push when none to delete (second delete is no-op).
+skips push when every field the config sets matches the device. Delete uses get_device_info to
+only delete VPNs that exist on the device; skips push when none to delete (second delete is no-op).
+
+Static ``destinationPrefix``: the device merges the pushed list into the tunnel's prefixes, and a
+static route that uses the tunnel as its next hop (``thirdPartyIpsecTunnel``) also shows up there.
+So the list matches when every configured prefix is on the device, in any order (host prefixes
+``/32`` / ``/128`` match the bare address the device returns). Removing a prefix from the config
+does not remove it from the device; remove it with the static routes playbook (``deconfigure``).
+
+Validation (create): before the comparison -- so also under check mode -- each VPN's references
+are checked: ``localCircuit`` must exist on the edge, ``lan`` must be a LAN segment in the
+enterprise, and ``vpnProfile`` (when set) must be a global VPN profile. Field formats and fixed
+value sets (e.g. ``destinationAddress``, ``ipsecLabel``) are left to the SDK.
 """
 
+import ipaddress
 from typing import Any, Dict, List, Optional
 from .base_manager import BaseManager
+from .device_config_common import named_items_from_device, sdk_to_dict, unwrap_device
 from .logger import setup_logger
 from .exceptions import ConfigurationError, DeviceNotFoundError
 
@@ -23,6 +36,173 @@ class SiteToSiteVpnManager(BaseManager):
     Handles the creation and deletion of Site-to-Site VPN connections,
     supporting both static and BGP routing.
     """
+
+    # --- Pre-apply validation -----------------------------------------------
+    # References the SDK schema cannot see. Checked before the comparison so a bad reference fails
+    # fast with a clear message, including under check mode. Enterprise-wide lists (LAN segments,
+    # VPN profiles) are fetched once per run and cached on the manager.
+
+    def _enterprise_lan_segment_names(self) -> List[str]:
+        cached = getattr(self, "_lan_segment_names_cache", None)
+        if cached is None:
+            cached = sorted((self.gsdk.get_lan_segments_dict() or {}).keys())
+            if cached:  # an empty result may be an API error; don't cache it
+                self._lan_segment_names_cache = cached
+        return cached
+
+    def _global_vpn_profile_names(self) -> List[str]:
+        cached = getattr(self, "_vpn_profile_names_cache", None)
+        if cached is None:
+            cached = sorted((self.gsdk.get_global_ipsec_profiles() or {}).keys())
+            if cached:  # an empty result may be an API error; don't cache it
+                self._vpn_profile_names_cache = cached
+        return cached
+
+    def _validate_vpn_config(
+        self, vpn_config: Dict[str, Any], device_dict: Dict[str, Any], vpn_name: str, device_name: str
+    ) -> None:
+        """
+        Validate one intended Site-to-Site VPN's references (create only):
+
+        - ``localCircuit`` must be a circuit on this edge.
+        - ``lan`` must be a LAN segment in the enterprise (the tunnel itself attaches it to the edge).
+        - ``vpnProfile``, when set, must be a global VPN profile.
+
+        The lookups behind these checks return an empty result (not an error) when their API call
+        fails, so an empty list is reported as "could not validate" -- with its own message -- rather
+        than as "not found", which would wrongly blame a valid config for a transient API error.
+        """
+        ctx = f"Device '{device_name}', VPN '{vpn_name}'"
+
+        circuit = vpn_config.get("localCircuit")
+        if circuit not in (None, ""):
+            circuits = named_items_from_device(device_dict, "circuits")
+            if not circuits:
+                raise ConfigurationError(
+                    f"{ctx}: could not validate localCircuit '{circuit}': no circuits were returned for "
+                    "this edge (the device read may have failed, or the edge has no WAN circuits). Retry; "
+                    "if it persists, check the edge's WAN circuits (e.g. 'interface_management.yml --tags wan')."
+                )
+            if str(circuit) not in circuits:
+                raise ConfigurationError(
+                    f"{ctx}: localCircuit '{circuit}' not found on this edge. Configure the WAN interface "
+                    "and circuit first (e.g. 'interface_management.yml --tags wan'). "
+                    f"Circuits on this edge: {circuits}"
+                )
+
+        lan = vpn_config.get("lan")
+        if lan not in (None, ""):
+            segments = self._enterprise_lan_segment_names()
+            if not segments:
+                raise ConfigurationError(
+                    f"{ctx}: could not validate lan '{lan}': no LAN segments were returned for this "
+                    "enterprise (the API call may have failed). Retry; if it persists, check portal access "
+                    "and that LAN segments exist (e.g. 'lan_segments_management.yml --tags configure')."
+                )
+            if str(lan) not in segments:
+                raise ConfigurationError(
+                    f"{ctx}: LAN segment '{lan}' does not exist in this enterprise. Create it first "
+                    "(e.g. 'lan_segments_management.yml --tags configure'). "
+                    f"LAN segments in this enterprise: {segments}"
+                )
+
+        profile = vpn_config.get("vpnProfile")
+        if profile not in (None, ""):
+            profiles = self._global_vpn_profile_names()
+            if not profiles:
+                raise ConfigurationError(
+                    f"{ctx}: could not validate vpnProfile '{profile}': no VPN profiles were returned for "
+                    "this enterprise (the API call may have failed). Retry; if it persists, check portal "
+                    "access and that the profile exists (e.g. 'site_to_site_vpn.yml --tags vpn_profiles')."
+                )
+            if str(profile) not in profiles:
+                raise ConfigurationError(
+                    f"{ctx}: vpnProfile '{profile}' not found. Configure the global VPN profile first "
+                    "(e.g. 'site_to_site_vpn.yml --tags vpn_profiles'). "
+                    f"VPN profiles in this enterprise: {profiles}"
+                )
+
+    # Routing modes are mutually exclusive: setting one on push removes the other.
+    _ROUTING_MODES = (("static", "bgp"), ("bgp", "static"))
+
+    @staticmethod
+    def _normalize_prefix(prefix: Any) -> Any:
+        """
+        Canonical form of a ``destinationPrefix`` entry for comparison. The device returns host
+        prefixes without a length (``1.1.1.1`` for ``1.1.1.1/32``); a non-IP value is left as-is.
+        """
+        if not isinstance(prefix, str):
+            return prefix
+        try:
+            net = ipaddress.ip_network(prefix.strip(), strict=False)
+        except ValueError:
+            return prefix
+        if net.prefixlen == net.max_prefixlen:
+            return str(net.network_address)
+        return str(net)
+
+    @classmethod
+    def _normalize_static(cls, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        """Return ``cfg`` with ``static.destinationPrefix`` normalized, de-duplicated and sorted."""
+        static = cfg.get("static") if isinstance(cfg, dict) else None
+        if not isinstance(static, dict) or not isinstance(static.get("destinationPrefix"), list):
+            return cfg
+        prefixes = {cls._normalize_prefix(p) for p in static["destinationPrefix"]}
+        out = dict(cfg)
+        out["static"] = dict(static)
+        out["static"]["destinationPrefix"] = sorted(prefixes, key=str)
+        return out
+
+    @staticmethod
+    def _prefixes_covered(intended: Any, existing: Any) -> bool:
+        """True if every intended prefix is on the device (order and extra device prefixes ignored)."""
+        if not isinstance(intended, list) or not isinstance(existing, list):
+            return intended == existing
+        return set(map(str, intended)) <= set(map(str, existing))
+
+    @staticmethod
+    def _project_to(existing: Any, intended: Any) -> Any:
+        """Keep only the parts of ``existing`` whose keys also appear in ``intended`` (recursively)."""
+        if isinstance(existing, dict) and isinstance(intended, dict):
+            return {k: SiteToSiteVpnManager._project_to(existing[k], v) for k, v in intended.items() if k in existing}
+        return existing
+
+    @classmethod
+    def _diff_before(cls, intended: Dict[str, Any], existing: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        ``--diff`` "before" driven by the config file: only the VPNs in the config, and for each only
+        the fields the config sets. Other VPNs on the device and fields the config doesn't assert
+        (e.g. API-filled ``localIkePeerIdentity``) are left unchanged by a create, so showing them
+        would wrongly render as removals. A VPN not yet on the device is omitted (shown as new).
+
+        Exception: routing is one-of ``bgp`` / ``static``. Scalar fields merge on push, but setting
+        one routing mode replaces the other, so when the config sets one and the device has the
+        other configured, the device's one is kept in "before" and the diff shows it being removed.
+
+        ``static.destinationPrefix`` merges on push, so "before" keeps only the configured prefixes
+        that are already on the device; extra device prefixes (e.g. from static routes that use the
+        tunnel) are not shown as removals.
+        """
+        before: Dict[str, Any] = {}
+        for name, cfg in intended.items():
+            if name not in existing:
+                continue
+            current = existing[name]
+            projected = cls._project_to(current, cfg)
+            if isinstance(cfg, dict) and isinstance(current, dict) and isinstance(projected, dict):
+                static_cfg = cfg.get("static")
+                want = static_cfg.get("destinationPrefix") if isinstance(static_cfg, dict) else None
+                have = projected.get("static")
+                have_list = have.get("destinationPrefix") if isinstance(have, dict) else None
+                if isinstance(want, list) and isinstance(have, dict) and isinstance(have_list, list):
+                    wanted = set(map(str, want))
+                    projected["static"] = dict(have)
+                    projected["static"]["destinationPrefix"] = [p for p in have_list if str(p) in wanted]
+                for mode, other in cls._ROUTING_MODES:
+                    if mode in cfg and other not in cfg and current.get(other):
+                        projected[other] = current[other]
+            before[name] = projected
+        return before
 
     @staticmethod
     def _drop_secrets(o: Any) -> Any:
@@ -291,7 +471,7 @@ class SiteToSiteVpnManager(BaseManager):
                             self._normalize_bgp_md5_password(inner)
                             self._normalize_bgp_address_families_for_api(inner)
                             output_config[device_id]["edge"]["siteToSiteVpn"][vpn_name] = {"siteToSiteVpn": inner}
-                            LOG.info(" ✓ Added Site-to-Site VPN: %s", vpn_name)
+                            LOG.info(" ✓ Prepared Site-to-Site VPN payload: %s", vpn_name)
 
                     except DeviceNotFoundError:
                         raise
@@ -359,7 +539,7 @@ class SiteToSiteVpnManager(BaseManager):
                                                 fam[pk] = {"policy": fam[fk].get("policy")}
                                             elif pk in fam and isinstance(fam[pk], dict) and fk not in fam:
                                                 fam[fk] = {"policy": fam[pk].get("policy")}
-                    return result
+                    return SiteToSiteVpnManager._normalize_static(result)
 
                 def _intended_matches_existing(
                     intended_compare: Dict[str, Any], existing_compare: Dict[str, Any]
@@ -376,7 +556,10 @@ class SiteToSiteVpnManager(BaseManager):
                     return True
 
                 def _subset_equal(intended: Any, existing: Any) -> bool:
-                    """True if intended equals existing for all keys in intended; existing may have extra keys."""
+                    """True if intended equals existing for all keys in intended; existing may have extra keys.
+
+                    ``destinationPrefix`` lists match when every intended prefix is on the device.
+                    """
                     if intended is None:
                         return existing is None
                     if not isinstance(intended, dict):
@@ -386,7 +569,10 @@ class SiteToSiteVpnManager(BaseManager):
                     for k, v in intended.items():
                         if k not in existing:
                             return False
-                        if not _subset_equal(v, existing[k]):
+                        if k == "destinationPrefix":
+                            if not SiteToSiteVpnManager._prefixes_covered(v, existing[k]):
+                                return False
+                        elif not _subset_equal(v, existing[k]):
                             return False
                     return True
 
@@ -400,6 +586,20 @@ class SiteToSiteVpnManager(BaseManager):
                             intended_s2s[vpn_name] = wrapped["siteToSiteVpn"]
                         else:
                             intended_s2s[vpn_name] = wrapped
+
+                    # Validate references before the comparison, so a bad one fails fast even
+                    # under check mode (and even if the VPN otherwise matches the device).
+                    device_dict = unwrap_device(sdk_to_dict(gcs_device_info))
+                    dname = device_name_by_id.get(device_id, str(device_id))
+                    if gcs_device_info is None or not device_dict:
+                        # get_device_info returns None on an API error instead of raising.
+                        raise ConfigurationError(
+                            f"Device '{dname}': could not read the device configuration (device GET "
+                            "failed), so its Site-to-Site VPNs could not be validated or compared. Retry; "
+                            "if it persists, check portal access to the device."
+                        )
+                    for vpn_name, vpn_cfg in intended_s2s.items():
+                        self._validate_vpn_config(vpn_cfg or {}, device_dict, vpn_name, dname)
                     existing_s2s = self._get_existing_site_to_site_vpn(gcs_device_info)
                     intended_compare = {n: _for_compare(d, from_intended=True) for n, d in intended_s2s.items()}
                     existing_compare = {n: _for_compare(d, from_intended=False) for n, d in existing_s2s.items()}
@@ -412,7 +612,7 @@ class SiteToSiteVpnManager(BaseManager):
                         {
                             "device": dname,
                             "branch": "edge.siteToSiteVpn",
-                            "before": {"siteToSiteVpn": existing_compare},
+                            "before": {"siteToSiteVpn": self._diff_before(intended_compare, existing_compare)},
                             "after": {"siteToSiteVpn": intended_compare},
                         }
                     )

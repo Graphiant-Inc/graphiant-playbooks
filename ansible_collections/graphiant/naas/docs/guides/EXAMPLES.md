@@ -3202,6 +3202,10 @@ Site-to-Site VPN supports static and BGP routing. Preshared keys and BGP MD5 pas
 | YAML `null` or absent + vault key found | Injected from vault | Injected from vault |
 | YAML `null` or absent + no vault key | **ConfigurationError** (required) | `None` (no MD5 auth) |
 
+**Validation (create):** before anything is applied, so also under `--check`, each VPN's references are checked: `localCircuit` must exist on the edge (`interface_management.yml --tags wan`), `lan` must be a LAN segment in the enterprise (`lan_segments_management.yml --tags configure`), and `vpnProfile`, when set, must be a global VPN profile (`site_to_site_vpn.yml --tags vpn_profiles`). A bad reference fails with a message that says how to create it and lists the valid names. Field formats and fixed value sets (for example `destinationAddress`, `ipsecLabel`) are validated by the SDK.
+
+**Static `destinationPrefix`:** prefixes are only ever added. The device merges the pushed list into the tunnel's existing prefixes, and a static route that uses the tunnel as its next hop (`thirdPartyIpsecTunnel`) also shows up in that list. Create therefore treats the tunnel as unchanged when every prefix in the config is already on the device, in any order (a `/32` or `/128` host prefix matches the bare address the device returns), and `--diff` does not show the device's extra prefixes as removals. Removing a prefix from the config does **not** remove it from the device: deconfigure it with the static routes playbook (`static_routes_management.yml --tags deconfigure`, listing the prefix under the tunnel's LAN segment), or delete the VPN.
+
 Vault keys match the VPN `name` field. Set `presharedKey: null` and `md5Password: null` in the YAML for production configs. See `configs/vault_secrets.yml.example` and `configs/sample_site_to_site_vpn.yaml`.
 
 #### Vault setup
@@ -3380,7 +3384,7 @@ See `configs/sample_static_route.yaml`.
 
 **Validation:** before anything is applied, so also under `--check`, each `lanSegment` must be configured on the edge (a segment exists on an edge once a LAN interface there is assigned to it). On `configure`, each next hop must reference something on that edge: an `interface` on the route's LAN segment together with a `nextHopAddress`, a `circuit`, or a `thirdPartyIpsecTunnel`; `interface: null0` (blackhole) needs neither. A bad reference fails with a message that says how to configure it (`interface_management.yml --tags lan` / `--tags wan`, `site_to_site_vpn.yml --tags create`) and lists the valid names. On `deconfigure`, a segment no longer on the edge is skipped as a no-op with a warning. Prefix, address and administrative-distance formats and ranges are validated by the SDK.
 
-**Scope of deconfigure:** The `deconfigure` operation removes only the prefixes explicitly listed in the YAML file (per LAN segment). Routes added to the same segments by other modules (for example, `0.0.0.0/0` routes injected by the Site-to-Site VPN module's static routing config) are **not** touched. To remove those, use the respective module (`site_to_site_vpn.yml --tag delete`) or remove them manually via the portal.
+**Scope of deconfigure:** The `deconfigure` operation removes only the prefixes explicitly listed in the YAML file (per LAN segment). Routes added to the same segments by other modules (for example, `0.0.0.0/0` routes injected by the Site-to-Site VPN module's static routing config) are **not** touched. To remove those, list them in this playbook's `deconfigure` config (removing a prefix from the Site-to-Site VPN config does not remove it), delete the VPN (`site_to_site_vpn.yml --tag delete`), or remove them manually via the portal.
 
 With `--check`, nothing is pushed; would-be payloads are logged with a `[check_mode]` prefix. With `--diff`, pending changes appear in Ansible `diff` (`before` / `after`) and `details.diff_plan`.
 

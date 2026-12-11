@@ -406,3 +406,46 @@ def test_apply_deconfigure_only_missing_segment_is_noop() -> None:
     assert result["changed"] is False
     assert result["skipped_devices"] == ["edge-1"]
     push.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Lookup failures -> "could not validate", not "not found"
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "next_hops, missing_key, match",
+    [
+        ([{"circuit": "c-gigabitethernet5-0-0"}], "circuits", "could not validate circuit"),
+        ([{"thirdPartyIpsecTunnel": "s2s-vpn-1"}], "ipsecTunnels", "could not validate thirdPartyIpsecTunnel"),
+        ([{"interface": "GigabitEthernet1", "nextHopAddress": "10.0.0.1"}], "interfaces",
+         "could not validate interface"),
+    ],
+)
+def test_validate_empty_device_list_is_could_not_validate(next_hops, missing_key, match) -> None:
+    mgr = _make_manager()
+    edge = {k: v for k, v in _EDGE.items() if k != missing_key}
+    with pytest.raises(ConfigurationError, match=match) as exc:
+        mgr._validate_device_payload(_payload(next_hops), edge, "configure", "edge-1")
+    assert "not found" not in str(exc.value) and "does not exist" not in str(exc.value)
+
+
+@pytest.mark.parametrize("operation", ["configure", "deconfigure"])
+def test_validate_no_edge_segments_is_could_not_validate(operation) -> None:
+    """No segments at all means the device read failed -- even deconfigure must not silently skip."""
+    mgr = _make_manager()
+    edge = {k: v for k, v in _EDGE.items() if k != "segments"}
+    with pytest.raises(ConfigurationError, match="could not validate LAN segments"):
+        mgr._validate_device_payload(_payload([{"interface": "null0"}], operation=operation), edge, operation, "edge-1")
+
+
+def test_apply_empty_device_get_is_could_not_read() -> None:
+    mgr = _make_manager()
+    mgr.gsdk.get_device_id.return_value = 42
+    info_mock = MagicMock()
+    info_mock.to_dict.return_value = {}
+    mgr.gsdk.get_device_info.return_value = info_mock
+    with patch.object(mgr, "render_config_file", return_value=_YAML_CFG), \
+         patch.object(mgr, "execute_concurrent_tasks") as push:
+        with pytest.raises(ConfigurationError, match="could not read the device configuration"):
+            mgr.apply_static_routes("f.yaml", operation="configure")
+    push.assert_not_called()

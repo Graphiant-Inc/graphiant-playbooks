@@ -256,6 +256,21 @@ def interface_names_from_device(device_dict: Any) -> frozenset:
     return frozenset(names)
 
 
+def named_items_from_device(device_dict: Any, key: str) -> List[str]:
+    """
+    Sorted ``name`` values of a top-level list in the device GET, e.g. ``circuits`` or
+    ``ipsecTunnels`` -- the valid choices for a reference to one of them.
+    """
+    items = device_dict.get(key) if isinstance(device_dict, dict) else None
+    names = set()
+    for item in items or []:
+        if isinstance(item, dict):
+            nm = coerce_str(item.get("name"))
+            if nm:
+                names.add(nm)
+    return sorted(names)
+
+
 _LAN_REF_KEYS = ("lan", "lanSegment", "lan_segment")
 
 
