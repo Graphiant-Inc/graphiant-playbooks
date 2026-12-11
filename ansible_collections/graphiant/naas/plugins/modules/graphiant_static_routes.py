@@ -31,6 +31,13 @@ notes:
   - >-
     Deconfigure payload uses C(route: null) per prefix; this module preserves nulls in the final
     payload pushed to the API.
+  - >-
+    Validation: before anything is applied (including under check mode), each C(lanSegment) must be
+    configured on the edge. On configure, each next hop must also reference something on the edge:
+    an C(interface) on the route's LAN segment with a C(nextHopAddress), a C(circuit), or a
+    C(thirdPartyIpsecTunnel); C(interface: null0) (blackhole) needs neither. On deconfigure a segment
+    no longer on the edge is skipped as a no-op. Prefix, address and administrative-distance formats
+    and ranges are validated by the SDK.
 version_added: "26.2.0"
 extends_documentation_fragment:
   - graphiant.naas.graphiant_portal_auth

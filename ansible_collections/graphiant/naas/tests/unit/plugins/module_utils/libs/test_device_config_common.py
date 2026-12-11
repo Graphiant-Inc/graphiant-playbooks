@@ -18,6 +18,7 @@ from ansible_collections.graphiant.naas.plugins.module_utils.libs.device_config_
     interface_names_from_device,
     lan_segment_names_from_device,
     load_device_list_yaml_config,
+    segment_interface_names_from_device,
     missing_devices_message,
     normalized_device_type,
     redact_sensitive_for_log,
@@ -226,3 +227,20 @@ def test_interface_names_from_device_list_and_dict_subinterfaces() -> None:
 @pytest.mark.parametrize("device_dict", [None, {}, {"interfaces": None}])
 def test_interface_names_from_device_empty(device_dict) -> None:
     assert interface_names_from_device(device_dict) == frozenset()
+
+
+def test_segment_interface_names_from_device() -> None:
+    device_dict = {
+        "interfaces": [
+            {"name": "Gi1", "lan": "lan-1"},
+            {"name": "Gi2", "lanSegment": {"name": "lan-1"}},
+            {"name": "Gi3", "lan": "other"},
+            {"name": "Gi4", "subinterfaces": [{"vlan": 10, "lan": "lan-1"}, {"vlan": 20, "lan": "other"}]},
+            {"name": "Gi5", "subinterfaces": {"30": {"lan": {"name": "lan-1"}}}},
+            {"name": "Gi6"},
+            "junk",
+        ]
+    }
+    assert segment_interface_names_from_device(device_dict, "lan-1") == frozenset({"Gi1", "Gi2", "Gi4.10", "Gi5.30"})
+    assert segment_interface_names_from_device(device_dict, "missing") == frozenset()
+    assert segment_interface_names_from_device(None, "lan-1") == frozenset()

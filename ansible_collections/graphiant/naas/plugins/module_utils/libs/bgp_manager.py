@@ -27,6 +27,7 @@ from .device_config_common import (
     lan_segment_names_from_device,
     new_apply_result,
     redact_sensitive_diff_pair,
+    segment_interface_names_from_device,
 )
 from .logger import setup_logger
 from .exceptions import ConfigurationError, DeviceNotFoundError
@@ -111,28 +112,9 @@ class BGPManager(BaseManager):
 
     _NEIGHBOR_FILTER_FIELDS = ("ipv4InboundFilter", "ipv4OutboundFilter", "ipv6InboundFilter", "ipv6OutboundFilter")
 
-    @staticmethod
-    def _segment_interface_names(device_dict, seg_name):
-        """Interface/subinterface names on the device attached to LAN segment ``seg_name`` -- the
-        set a BGP neighbor in that segment may use as its localInterface."""
-        lan_keys = ("lan", "lanSegment", "lan_segment")
-        names = set()
-        for interface in (device_dict or {}).get("interfaces") or []:
-            if not isinstance(interface, dict):
-                continue
-            name = interface.get("name")
-            if not name:
-                continue
-            if InterfaceManager._extract_ref(interface, lan_keys) == seg_name:
-                names.add(name)
-            for sub in interface.get("subinterfaces") or []:
-                if (
-                    isinstance(sub, dict)
-                    and sub.get("vlan") is not None
-                    and InterfaceManager._extract_ref(sub, lan_keys) == seg_name
-                ):
-                    names.add(f"{name}.{sub['vlan']}")
-        return names
+    # Interface/subinterface names attached to a LAN segment -- the set a BGP neighbor in that
+    # segment may use as its localInterface (shared with static routes via device_config_common).
+    _segment_interface_names = staticmethod(segment_interface_names_from_device)
 
     # LAN segment names configured on this edge (device GET ``segments``, list or dict form).
     _device_segment_names = staticmethod(lan_segment_names_from_device)
