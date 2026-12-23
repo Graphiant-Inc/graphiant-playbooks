@@ -38,10 +38,10 @@ def graphiant_portal_auth_argument_spec():
             config_file=dict(type='str', required=True),
         )
 
-    Authentication, in order of preference: O(api_key) or the GRAPHIANT_API_KEY environment
-    variable (the default), then O(access_token) or the GRAPHIANT_ACCESS_TOKEN environment
-    variable (e.g. after C(graphiant login) and C(source ~/.graphiant/env.sh)), then both
-    O(username) and O(password). A credential that is rejected falls back to the next one supplied.
+    Authentication, in order of preference: O(access_token) or the GRAPHIANT_ACCESS_TOKEN
+    environment variable (e.g. after C(graphiant login) and C(source ~/.graphiant/env.sh)),
+    then O(api_key) or the GRAPHIANT_API_KEY environment variable, then both O(username)
+    and O(password). A credential that is rejected falls back to the next one supplied.
 
     Returns:
         dict: Argument spec for host, username, password, access_token, api_key.
@@ -285,8 +285,8 @@ def get_graphiant_connection(module_params: Dict[str, Any], check_mode: bool = F
 
     if token is None and api_key is None and not _password_auth_usable(username, password):
         raise ValueError(
-            "Authentication requires GRAPHIANT_API_KEY (or module option api_key), "
-            "GRAPHIANT_ACCESS_TOKEN (or module option access_token), or both username and password."
+            "Authentication requires GRAPHIANT_ACCESS_TOKEN (or module option access_token), "
+            "GRAPHIANT_API_KEY (or module option api_key), or both username and password."
         )
 
     return GraphiantConnection(

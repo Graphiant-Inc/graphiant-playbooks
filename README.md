@@ -12,7 +12,7 @@ Refer [Graphiant Docs](https://docs.graphiant.com) to get started with [Graphian
 
 ## Graphiant API Authentication
 
-Automation in this repository talks to the Graphiant API using an **API key**, an **access token**, or **username/password**. The API key is the default: when more than one is set, they are tried in that order, and a credential the API rejects (for example a revoked API key) falls back to the next one.
+Automation in this repository talks to the Graphiant API using an **access token**, an **API key**, or **username/password**. When more than one is set, they are tried in that order, and a credential the API rejects (for example an expired access token) falls back to the next one.
 
 ```bash
 # Set Graphiant API Endpoint URL
@@ -33,7 +33,7 @@ source ~/.zshrc
 [ -n "$GRAPHIANT_ACCESS_TOKEN" ] && echo "GRAPHIANT_ACCESS_TOKEN is set"
 ```
 
-The Ansible collection accepts `access_token` on modules and honors **`GRAPHIANT_ACCESS_TOKEN`** when set (bearer auth is used when no API key is set, and before username/password when the token is valid). See [Credential Management Guide](ansible_collections/graphiant/naas/docs/guides/CREDENTIAL_MANAGEMENT_GUIDE.md).
+The Ansible collection accepts `access_token` on modules and honors **`GRAPHIANT_ACCESS_TOKEN`** when set (bearer auth is used before username/password when the token is valid). See [Credential Management Guide](ansible_collections/graphiant/naas/docs/guides/CREDENTIAL_MANAGEMENT_GUIDE.md).
 
 ### Option 2: Set a Graphiant API Key
 
@@ -46,7 +46,7 @@ export GRAPHIANT_API_KEY="gr-api.…"
 [ -n "$GRAPHIANT_API_KEY" ] && echo "GRAPHIANT_API_KEY is set"
 ```
 
-The Ansible collection accepts `api_key` on modules and honors **`GRAPHIANT_API_KEY`** when set. It is the default credential: when set, it is used before the access token and username/password, and a rejected key falls back to them. See [Credential Management Guide](ansible_collections/graphiant/naas/docs/guides/CREDENTIAL_MANAGEMENT_GUIDE.md).
+The Ansible collection accepts `api_key` on modules and honors **`GRAPHIANT_API_KEY`** when set. It is used when no access token is set or the access token is rejected. See [Credential Management Guide](ansible_collections/graphiant/naas/docs/guides/CREDENTIAL_MANAGEMENT_GUIDE.md).
 
 ### Option 3: Set Graphiant Portal User Login Credentials
 
