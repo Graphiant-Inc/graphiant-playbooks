@@ -60,6 +60,7 @@ class GraphiantConfig:
         password: Optional[str] = None,
         check_mode: bool = False,
         access_token: Optional[str] = None,
+        api_key: Optional[str] = None,
         **kwargs,
     ):
         """
@@ -71,6 +72,8 @@ class GraphiantConfig:
             password: Password for authentication
             check_mode: If True, API write operations are skipped and payloads are only logged.
             access_token: Optional bearer token (e.g. from graphiant login / GRAPHIANT_ACCESS_TOKEN).
+            api_key: Optional long-lived API key (GRAPHIANT_API_KEY), tried when no access token
+                is supplied or the access token is rejected.
             **kwargs: Additional parameters passed to ConfigUtils
         """
         try:
@@ -81,6 +84,7 @@ class GraphiantConfig:
                 password=password,
                 check_mode=check_mode,
                 access_token=access_token,
+                api_key=api_key,
                 **kwargs,
             )
 

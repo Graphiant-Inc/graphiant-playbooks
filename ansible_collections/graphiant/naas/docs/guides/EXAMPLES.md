@@ -24,6 +24,7 @@ export GRAPHIANT_USERNAME="your_username"
 export GRAPHIANT_PASSWORD="your_password"
 
 # Alternative (SSO): graphiant login, then source ~/.graphiant/env.sh for GRAPHIANT_ACCESS_TOKEN
+# Alternative (API key): export GRAPHIANT_API_KEY="gr-api.…"
 
 # Point to the configs folder so the collection resolves config files automatically
 # Run this after cd-ing into ansible_collections/graphiant/naas — $(pwd) expands to the correct absolute path

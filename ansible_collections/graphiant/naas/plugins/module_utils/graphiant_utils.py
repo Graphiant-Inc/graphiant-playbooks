@@ -38,30 +38,42 @@ def graphiant_portal_auth_argument_spec():
             config_file=dict(type='str', required=True),
         )
 
-    Authentication: provide O(access_token), or set the GRAPHIANT_ACCESS_TOKEN environment
-    variable (e.g. after C(graphiant login) and C(source ~/.graphiant/env.sh)), or provide
-    both O(username) and O(password).
+    Authentication, in order of preference: O(access_token) or the GRAPHIANT_ACCESS_TOKEN
+    environment variable (e.g. after C(graphiant login) and C(source ~/.graphiant/env.sh)),
+    then O(api_key) or the GRAPHIANT_API_KEY environment variable, then both O(username)
+    and O(password). A credential that is rejected falls back to the next one supplied.
 
     Returns:
-        dict: Argument spec for host, username, password, access_token.
+        dict: Argument spec for host, username, password, access_token, api_key.
     """
     return {
         "host": dict(type="str", required=True, aliases=["base_url"]),
         "username": dict(type="str", required=False),
         "password": dict(type="str", required=False, no_log=True, default=None),
         "access_token": dict(type="str", required=False, no_log=True, default=None),
+        "api_key": dict(type="str", required=False, no_log=True, default=None),
     }
+
+
+def _resolved_credential(module_params: Dict[str, Any], option: str, env_var: str):
+    """Prefer the module option, then the environment variable; None when neither is set."""
+    explicit = module_params.get(option)
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    env_value = os.environ.get(env_var)
+    if env_value is not None and str(env_value).strip():
+        return str(env_value).strip()
+    return None
 
 
 def _resolved_access_token(module_params: Dict[str, Any]):
     """Prefer module access_token, then GRAPHIANT_ACCESS_TOKEN from the environment."""
-    explicit = module_params.get("access_token")
-    if explicit is not None and str(explicit).strip():
-        return str(explicit).strip()
-    env_t = os.environ.get("GRAPHIANT_ACCESS_TOKEN")
-    if env_t is not None and str(env_t).strip():
-        return str(env_t).strip()
-    return None
+    return _resolved_credential(module_params, "access_token", "GRAPHIANT_ACCESS_TOKEN")
+
+
+def _resolved_api_key(module_params: Dict[str, Any]):
+    """Prefer module api_key, then GRAPHIANT_API_KEY from the environment."""
+    return _resolved_credential(module_params, "api_key", "GRAPHIANT_API_KEY")
 
 
 def _password_auth_usable(username, password) -> bool:
@@ -181,21 +193,24 @@ class GraphiantConnection:
         password: Optional[str] = None,
         access_token: Optional[str] = None,
         check_mode: bool = False,
+        api_key: Optional[str] = None,
     ):
         """
         Initialize Graphiant connection.
 
         Args:
             host: Graphiant API host URL
-            username: Username for authentication (optional if access_token is used)
-            password: Password for authentication (optional if access_token is used)
-            access_token: Bearer token from CLI/SSO (optional if username/password are used)
+            username: Username for authentication (optional if access_token or api_key is used)
+            password: Password for authentication (optional if access_token or api_key is used)
+            access_token: Bearer token from CLI/SSO (optional if api_key or username/password are used)
             check_mode: If True, API write operations are skipped and payloads are only logged.
+            api_key: Long-lived Graphiant API key (optional if access_token or username/password are used)
         """
         self.host = host
         self.username = username
         self.password = password
         self.access_token = access_token
+        self.api_key = api_key
         self.check_mode = check_mode
         self._graphiant_config = None
 
@@ -226,6 +241,7 @@ class GraphiantConnection:
                     password=self.password,
                     check_mode=self.check_mode,
                     access_token=self.access_token,
+                    api_key=self.api_key,
                 )
             except Exception as e:
                 raise GraphiantPlaybookError(f"Failed to initialize Graphiant connection: {str(e)}")
@@ -263,13 +279,14 @@ def get_graphiant_connection(module_params: Dict[str, Any], check_mode: bool = F
         raise ValueError("Missing required parameter: host")
 
     token = _resolved_access_token(module_params)
+    api_key = _resolved_api_key(module_params)
     username = module_params.get("username")
     password = module_params.get("password")
 
-    if token is None and not _password_auth_usable(username, password):
+    if token is None and api_key is None and not _password_auth_usable(username, password):
         raise ValueError(
             "Authentication requires GRAPHIANT_ACCESS_TOKEN (or module option access_token), "
-            "or both username and password."
+            "GRAPHIANT_API_KEY (or module option api_key), or both username and password."
         )
 
     return GraphiantConnection(
@@ -278,6 +295,7 @@ def get_graphiant_connection(module_params: Dict[str, Any], check_mode: bool = F
         password=password,
         access_token=token,
         check_mode=check_mode,
+        api_key=api_key,
     )
 
 

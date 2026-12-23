@@ -47,7 +47,15 @@ export GRAPHIANT_USERNAME="myuser"
 export GRAPHIANT_PASSWORD="mypass"
 ```
 
-**Bearer token (SSO, Graphiant CLI):** Run `graphiant login`, then `source ~/.graphiant/env.sh` to export `GRAPHIANT_ACCESS_TOKEN`. The bearer token takes precedence when present; if the token is missing, invalid, or expired, the collection falls back to username and password when both are supplied.
+**Bearer token (SSO, Graphiant CLI):** Run `graphiant login`, then `source ~/.graphiant/env.sh` to export `GRAPHIANT_ACCESS_TOKEN`. The bearer token takes precedence when present.
+
+**API key:** Export a long-lived API key (`gr-api.…`, created in the Graphiant portal) as `GRAPHIANT_API_KEY`, or pass the `api_key` module option. Unlike the bearer token from `graphiant login`, it doesn't expire after a few hours, so it suits scheduled and CI runs. Store it in Ansible Vault or your CI secret store, never in plain text in a playbook.
+
+```bash
+export GRAPHIANT_API_KEY="gr-api.…"
+```
+
+**Order:** the collection tries the access token, then the API key, then username and password, using whichever are supplied. A credential the API rejects (invalid, expired, or revoked) falls back to the next one, so a stale `GRAPHIANT_ACCESS_TOKEN` in your shell doesn't block an API key or password login.
 
 ```yaml
 vars:
@@ -55,6 +63,7 @@ vars:
   graphiant_username: "{{ ansible_env.GRAPHIANT_USERNAME }}"
   graphiant_password: "{{ ansible_env.GRAPHIANT_PASSWORD }}"
   graphiant_access_token: "{{ ansible_env.GRAPHIANT_ACCESS_TOKEN }}"
+  graphiant_api_key: "{{ ansible_env.GRAPHIANT_API_KEY }}"
 ```
 
 ### Variable Files
