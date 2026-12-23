@@ -115,9 +115,7 @@ def _api_error_title(exc: Exception) -> str:
 
 
 class GraphiantPortalClient:
-    def __init__(
-        self, base_url=None, username=None, password=None, access_token=None, check_mode=False, api_key=None
-    ):
+    def __init__(self, base_url=None, username=None, password=None, access_token=None, check_mode=False, api_key=None):
         if not HAS_GRAPHIANT_SDK:
             raise ImportError("graphiant-sdk is required for this module. Install it with: pip install graphiant-sdk")
         self.config = graphiant_sdk.Configuration(host=base_url, username=username, password=password)
