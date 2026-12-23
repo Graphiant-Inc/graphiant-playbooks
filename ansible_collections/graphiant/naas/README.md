@@ -59,7 +59,7 @@ This collection provides Ansible modules to automate:
 
 > **Note:** All dependency versions are managed centrally in `_version.py`. See [Version Management Guide](https://github.com/Graphiant-Inc/graphiant-playbooks/blob/main/ansible_collections/graphiant/naas/docs/guides/VERSION_MANAGEMENT.md) for details.
 
-> **Authentication:** Configure `GRAPHIANT_HOST`, **`graphiant login`** + `GRAPHIANT_ACCESS_TOKEN`, or username/password — follow **[Graphiant API Authentication](https://github.com/Graphiant-Inc/graphiant-playbooks/tree/main?tab=readme-ov-file#graphiant-api-authentication)** in the graphiant-playbooks repository README, then use this collection's [Credential Management Guide](https://github.com/Graphiant-Inc/graphiant-playbooks/blob/main/ansible_collections/graphiant/naas/docs/guides/CREDENTIAL_MANAGEMENT_GUIDE.md) for module-specific options.
+> **Authentication:** Configure `GRAPHIANT_HOST`, **`graphiant login`** + `GRAPHIANT_ACCESS_TOKEN`, an API key in `GRAPHIANT_API_KEY`, or username/password — follow **[Graphiant API Authentication](https://github.com/Graphiant-Inc/graphiant-playbooks/tree/main?tab=readme-ov-file#graphiant-api-authentication)** in the graphiant-playbooks repository README, then use this collection's [Credential Management Guide](https://github.com/Graphiant-Inc/graphiant-playbooks/blob/main/ansible_collections/graphiant/naas/docs/guides/CREDENTIAL_MANAGEMENT_GUIDE.md) for module-specific options.
 
 ## Portal UI: Graphiant Automation Workflows
 
@@ -200,6 +200,7 @@ export GRAPHIANT_PASSWORD="your_password"
 # Alternatively, sign in with the Graphiant CLI (SSO) and load credentials into the shell:
 #   graphiant login && source ~/.graphiant/env.sh
 # That exports GRAPHIANT_ACCESS_TOKEN; the collection prefers the bearer token over username/password when set.
+# Or use a long-lived API key instead: export GRAPHIANT_API_KEY="gr-api.…"
 
 # Optional: Enable pretty output for detailed_logs
 export ANSIBLE_STDOUT_CALLBACK=debug
@@ -501,7 +502,7 @@ ansible-doc graphiant.naas.graphiant_device_lifecycle_info
 ### Quick Links
 
 - **[Graphiant Automation Workflows](https://docs.graphiant.com/docs/graphiant-automation-workflows)** — run this collection's bundles from the Graphiant portal instead of the CLI
-- **[Graphiant API Authentication](https://github.com/Graphiant-Inc/graphiant-playbooks/tree/main?tab=readme-ov-file#graphiant-api-authentication)** — graphiant CLI login, `GRAPHIANT_HOST`, `GRAPHIANT_ACCESS_TOKEN`, and portal credentials (graphiant-playbooks repo README)
+- **[Graphiant API Authentication](https://github.com/Graphiant-Inc/graphiant-playbooks/tree/main?tab=readme-ov-file#graphiant-api-authentication)** — graphiant CLI login, `GRAPHIANT_HOST`, `GRAPHIANT_ACCESS_TOKEN`, `GRAPHIANT_API_KEY`, and portal credentials (graphiant-playbooks repo README)
 - **[Examples Guide](https://github.com/Graphiant-Inc/graphiant-playbooks/blob/main/ansible_collections/graphiant/naas/docs/guides/EXAMPLES.md)** - Detailed usage examples and playbook samples
 - **[Credential Management Guide](https://github.com/Graphiant-Inc/graphiant-playbooks/blob/main/ansible_collections/graphiant/naas/docs/guides/CREDENTIAL_MANAGEMENT_GUIDE.md)** - Best practices for managing credentials securely
 - **[Version Management Guide](https://github.com/Graphiant-Inc/graphiant-playbooks/blob/main/ansible_collections/graphiant/naas/docs/guides/VERSION_MANAGEMENT.md)** - Version management system and quick reference
@@ -679,7 +680,7 @@ See `tests/test.py` for comprehensive Python library usage examples.
 
 ### Running Tests
 
-The test suite (`tests/test.py`) requires `GRAPHIANT_HOST` and either `GRAPHIANT_ACCESS_TOKEN` or `GRAPHIANT_USERNAME` and `GRAPHIANT_PASSWORD`:
+The test suite (`tests/test.py`) requires `GRAPHIANT_HOST` and either `GRAPHIANT_ACCESS_TOKEN`, `GRAPHIANT_API_KEY`, or `GRAPHIANT_USERNAME` and `GRAPHIANT_PASSWORD`:
 
 ```bash
 export GRAPHIANT_HOST="https://api.graphiant.com"
@@ -689,6 +690,7 @@ export GRAPHIANT_PASSWORD="your_password"
 # Alternatively, sign in with the Graphiant CLI (SSO) and load credentials into the shell:
 #   graphiant login && source ~/.graphiant/env.sh
 # That exports GRAPHIANT_ACCESS_TOKEN; the collection prefers the bearer token over username/password when set.
+# Or use a long-lived API key instead: export GRAPHIANT_API_KEY="gr-api.…"
 
 # From repo root (recommended): set PYTHONPATH then run
 export PYTHONPATH=$PYTHONPATH:$(pwd)/ansible_collections/graphiant/naas/plugins/module_utils

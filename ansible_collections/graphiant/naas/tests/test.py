@@ -2,8 +2,9 @@
 Integration tests for the Graphiant NaaS collection.
 
 Runs against a live Graphiant portal. Requires GRAPHIANT_HOST. Authentication:
-GRAPHIANT_ACCESS_TOKEN and/or GRAPHIANT_USERNAME+GRAPHIANT_PASSWORD (when both are set,
-a bad token falls back to password login, matching Ansible). Tests that need a successful
+GRAPHIANT_ACCESS_TOKEN, GRAPHIANT_API_KEY and/or GRAPHIANT_USERNAME+GRAPHIANT_PASSWORD (when
+several are set they are tried in that order, and a rejected one falls back to the next,
+matching Ansible). Tests that need a successful
 password login require a real ``GRAPHIANT_PASSWORD`` (unset any placeholder you used for
 manual negative tests).
 
@@ -33,15 +34,16 @@ def read_config():
 
     Authentication:
         - GRAPHIANT_HOST is always required.
-        - If GRAPHIANT_ACCESS_TOKEN is set, it is used first. GRAPHIANT_USERNAME and
-          GRAPHIANT_PASSWORD are still read when present so invalid/expired tokens can fall
+        - GRAPHIANT_ACCESS_TOKEN is used first, then GRAPHIANT_API_KEY. GRAPHIANT_USERNAME and
+          GRAPHIANT_PASSWORD are still read when present so a rejected token or key can fall
           back to password login (same behavior as Ansible module params + env).
-        - If GRAPHIANT_ACCESS_TOKEN is unset, GRAPHIANT_USERNAME and GRAPHIANT_PASSWORD are required.
+        - If neither GRAPHIANT_ACCESS_TOKEN nor GRAPHIANT_API_KEY is set, GRAPHIANT_USERNAME and
+          GRAPHIANT_PASSWORD are required.
 
     Returns:
-        tuple: (host, username, password, access_token)
-            access_token may be None for password-only login; username/password may be None
-            for token-only login.
+        tuple: (host, username, password, access_token, api_key)
+            access_token and api_key are None when unset; username/password may be None
+            when a token or key is set.
 
     Raises:
         ValueError: If required variables are not set
@@ -52,21 +54,24 @@ def read_config():
     access_token = os.getenv('GRAPHIANT_ACCESS_TOKEN')
     if access_token is not None:
         access_token = access_token.strip() or None
+    api_key = os.getenv('GRAPHIANT_API_KEY')
+    if api_key is not None:
+        api_key = api_key.strip() or None
 
     if not host:
         raise ValueError("GRAPHIANT_HOST environment variable is required")
-    if access_token:
-        return host, username, password, access_token
+    if access_token or api_key:
+        return host, username, password, access_token, api_key
     if not username:
         raise ValueError(
-            "GRAPHIANT_USERNAME is required when GRAPHIANT_ACCESS_TOKEN is not set"
+            "GRAPHIANT_USERNAME is required when neither GRAPHIANT_ACCESS_TOKEN nor GRAPHIANT_API_KEY is set"
         )
     if not password:
         raise ValueError(
-            "GRAPHIANT_PASSWORD is required when GRAPHIANT_ACCESS_TOKEN is not set"
+            "GRAPHIANT_PASSWORD is required when neither GRAPHIANT_ACCESS_TOKEN nor GRAPHIANT_API_KEY is set"
         )
 
-    return host, username, password, None
+    return host, username, password, None, None
 
 
 def graphiant_config_from_read_config(proxy_tenant=False, **kwargs):
@@ -83,8 +88,11 @@ def graphiant_config_from_read_config(proxy_tenant=False, **kwargs):
     configured by their own proxy_tenant=True test methods (e.g. test_configure_vpn_profiles_proxy_tenant,
     test_configure_data_exchange_global_lan_segments) rather than requiring a separate manual
     playbook run per tenant.
+
+    GRAPHIANT_API_KEY is not used with proxy_tenant=True: a key always acts as its own user, so it
+    would run the proxy side against the main tenant.
     """
-    base_url, username, password, access_token = read_config()
+    base_url, username, password, access_token, api_key = read_config()
     if proxy_tenant:
         proxy_username = os.getenv("GRAPHIANT_PROXY_TENANT_USERNAME")
         if not proxy_username:
@@ -92,11 +100,18 @@ def graphiant_config_from_read_config(proxy_tenant=False, **kwargs):
                 "GRAPHIANT_PROXY_TENANT_USERNAME environment variable is required for proxy_tenant=True"
             )
         username = proxy_username
+        api_key = None
+        if not access_token and not password:
+            raise ValueError(
+                "proxy_tenant=True requires GRAPHIANT_PASSWORD or GRAPHIANT_ACCESS_TOKEN; "
+                "GRAPHIANT_API_KEY cannot be used for the proxy tenant"
+            )
     return GraphiantConfig(
         base_url=base_url,
         username=username,
         password=password,
         access_token=access_token,
+        api_key=api_key,
         **kwargs,
     )
 
