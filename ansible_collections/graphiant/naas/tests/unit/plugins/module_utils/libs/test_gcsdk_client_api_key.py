@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # Copyright (c) Graphiant, Inc. | GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt)
-"""GraphiantPortalClient authentication order: access token, then API key, then username/password."""
+"""GraphiantPortalClient authentication order: API key (default), then access token, then username/password."""
 
 from __future__ import annotations
 
@@ -69,8 +69,17 @@ def _make_client(access_token=None, api_key=None, username=None, password=None, 
     return client
 
 
-def test_access_token_wins_and_api_key_not_sent() -> None:
+def test_api_key_is_default_over_access_token() -> None:
     client = _make_client(access_token=GOOD_TOKEN, api_key=GOOD_KEY, username="u", password="p")
+    client.set_bearer_token()
+    assert client.enterprise_info["company_name"] == "via-key"
+    assert client.bearer_token == ""
+    assert _api_key_header(client) == [GOOD_KEY]
+    client._login_with_password.assert_not_called()  # pylint: disable=protected-access
+
+
+def test_access_token_used_when_no_api_key() -> None:
+    client = _make_client(access_token=GOOD_TOKEN, username="u", password="p")
     client.set_bearer_token()
     assert client.enterprise_info["company_name"] == "via-token"
     assert client.bearer_token == f"Bearer {GOOD_TOKEN}"
@@ -79,7 +88,7 @@ def test_access_token_wins_and_api_key_not_sent() -> None:
 
 
 @pytest.mark.parametrize("api_client_cls", [_FakeApiClient, _SdkWithSetApiKey])
-def test_api_key_used_when_no_access_token(api_client_cls) -> None:
+def test_api_key_alone(api_client_cls) -> None:
     client = _make_client(api_key=f"  {GOOD_KEY}  ", api_client=api_client_cls())
     client.set_bearer_token()
     assert client.enterprise_info["company_name"] == "via-key"
@@ -95,11 +104,12 @@ def test_api_key_is_sent_as_raw_header_replacing_any_existing() -> None:
     assert client.api_client.default_headers == {"User-Agent": "ua", "X-API-Key": GOOD_KEY}
 
 
-def test_rejected_access_token_falls_back_to_api_key() -> None:
-    client = _make_client(access_token="expired", api_key=GOOD_KEY, username="u", password="p")
+def test_rejected_api_key_falls_back_to_access_token() -> None:
+    client = _make_client(access_token=GOOD_TOKEN, api_key="revoked", username="u", password="p")
     client.set_bearer_token()
-    assert client.enterprise_info["company_name"] == "via-key"
-    assert client.bearer_token == ""
+    assert client.enterprise_info["company_name"] == "via-token"
+    assert client.bearer_token == f"Bearer {GOOD_TOKEN}"
+    assert _api_key_header(client) == []
     client._login_with_password.assert_not_called()  # pylint: disable=protected-access
 
 
@@ -124,7 +134,7 @@ def test_access_token_only_rejected_without_password_keeps_message() -> None:
 
 def test_token_and_key_rejected_without_password() -> None:
     client = _make_client(access_token="expired", api_key="revoked")
-    with pytest.raises(APIError, match="^Access token and API key were invalid or expired"):
+    with pytest.raises(APIError, match="^API key and Access token were invalid or expired"):
         client.set_bearer_token()
 
 
@@ -140,7 +150,7 @@ def test_api_key_rejected_then_password_fails() -> None:
 
 def test_everything_rejected_names_both_credentials() -> None:
     client = _make_client(access_token="expired", api_key="revoked", username="u", password="wrong")
-    with pytest.raises(APIError, match="Access token .* and API key .* were not accepted by the API"):
+    with pytest.raises(APIError, match="API key .* and Access token .* were not accepted by the API"):
         client.set_bearer_token()
 
 

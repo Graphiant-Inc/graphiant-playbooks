@@ -169,22 +169,14 @@ class GraphiantPortalClient:
         """
         Establish a portal session. Credentials are tried in this order, each only when supplied:
 
-        1. a pre-provisioned access token (SSO / ``graphiant login`` / GRAPHIANT_ACCESS_TOKEN)
-        2. a long-lived API key (GRAPHIANT_API_KEY), sent in the ``X-API-Key`` header
+        1. a long-lived API key (GRAPHIANT_API_KEY), sent in the ``X-API-Key`` header (default)
+        2. a pre-provisioned access token (SSO / ``graphiant login`` / GRAPHIANT_ACCESS_TOKEN)
         3. username/password login
 
         A credential that is rejected (invalid, expired or revoked) falls back to the next one.
         """
         # Credentials the API rejected: (short name, name with its sources) for error messages.
         rejected = []
-
-        raw = _normalize_raw_access_token(self._access_token)
-        if raw:
-            self.bearer_token = f"Bearer {raw}"
-            if self._session_established("access token (e.g. graphiant login / GRAPHIANT_ACCESS_TOKEN)"):
-                return
-            rejected.append(("Access token", "Access token (GRAPHIANT_ACCESS_TOKEN / access_token)"))
-            self.bearer_token = None
 
         api_key = _normalize_raw_access_token(self._api_key)
         if api_key:
@@ -196,6 +188,14 @@ class GraphiantPortalClient:
             self._use_api_key(None)
             self.bearer_token = None
 
+        raw = _normalize_raw_access_token(self._access_token)
+        if raw:
+            self.bearer_token = f"Bearer {raw}"
+            if self._session_established("access token (e.g. graphiant login / GRAPHIANT_ACCESS_TOKEN)"):
+                return
+            rejected.append(("Access token", "Access token (GRAPHIANT_ACCESS_TOKEN / access_token)"))
+            self.bearer_token = None
+
         if not self._has_password_credentials():
             if rejected:
                 short_names = " and ".join(entry[0] for entry in rejected)
@@ -205,9 +205,9 @@ class GraphiantPortalClient:
                     "provided for fallback login."
                 )
             raise APIError(
-                "Authentication requires GRAPHIANT_ACCESS_TOKEN (e.g. run graphiant login and "
-                "source ~/.graphiant/env.sh), module option access_token, GRAPHIANT_API_KEY or "
-                "module option api_key, or username and password."
+                "Authentication requires GRAPHIANT_API_KEY or module option api_key, "
+                "GRAPHIANT_ACCESS_TOKEN (e.g. run graphiant login and source ~/.graphiant/env.sh) "
+                "or module option access_token, or username and password."
             )
         try:
             self._login_with_password()

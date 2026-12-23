@@ -24,10 +24,10 @@ options:
         browser for sign-in (SSO or non-SSO) and retrieves the token).
       - If not passed as a module argument, the collection reads C(GRAPHIANT_ACCESS_TOKEN)
         (set after C(graphiant login) when you C(source ~/.graphiant/env.sh)).
-      - When a bearer token is present (module argument or environment), it takes precedence over
-        O(api_key), O(username) and O(password).
-      - If the token is missing, invalid or expired, the module tries O(api_key), then O(username)
-        and O(password), using whichever are supplied.
+      - Used when no O(api_key) is available, or when the API key is rejected. It takes
+        precedence over O(username) and O(password).
+      - If the token is invalid or expired, the module authenticates with O(username) and
+        O(password) when both are supplied.
     type: str
     required: false
   api_key:
@@ -35,23 +35,24 @@ options:
       - Long-lived Graphiant API key (C(gr-api.…)) for API authentication, an alternative to a
         short-lived bearer token. Create and revoke keys in the Graphiant portal.
       - If not passed as a module argument, the collection reads C(GRAPHIANT_API_KEY).
-      - Used when no O(access_token) is available, or when the access token is rejected.
-      - If the API key is rejected, the module authenticates with O(username) and O(password)
-        when both are supplied.
+      - This is the default credential. When an API key is present (module argument or
+        environment), it takes precedence over O(access_token), O(username) and O(password).
+      - If the API key is invalid, expired or revoked, the module tries O(access_token), then
+        O(username) and O(password), using whichever are supplied.
     type: str
     required: false
   username:
     description:
       - Graphiant portal username for authentication.
       - Required for password-based login when no valid bearer token or API key is available from
-        O(access_token), C(GRAPHIANT_ACCESS_TOKEN), O(api_key) or C(GRAPHIANT_API_KEY).
+        O(api_key), C(GRAPHIANT_API_KEY), O(access_token) or C(GRAPHIANT_ACCESS_TOKEN).
     type: str
     required: false
   password:
     description:
       - Graphiant portal password for authentication.
       - Required for password-based login when no valid bearer token or API key is available from
-        O(access_token), C(GRAPHIANT_ACCESS_TOKEN), O(api_key) or C(GRAPHIANT_API_KEY).
+        O(api_key), C(GRAPHIANT_API_KEY), O(access_token) or C(GRAPHIANT_ACCESS_TOKEN).
     type: str
     required: false
 """

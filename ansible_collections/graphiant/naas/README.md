@@ -200,7 +200,7 @@ export GRAPHIANT_PASSWORD="your_password"
 # Alternatively, sign in with the Graphiant CLI (SSO) and load credentials into the shell:
 #   graphiant login && source ~/.graphiant/env.sh
 # That exports GRAPHIANT_ACCESS_TOKEN; the collection prefers the bearer token over username/password when set.
-# Or use a long-lived API key instead: export GRAPHIANT_API_KEY="gr-api.…"
+# Or use a long-lived API key (the default when set): export GRAPHIANT_API_KEY="gr-api.…"
 
 # Optional: Enable pretty output for detailed_logs
 export ANSIBLE_STDOUT_CALLBACK=debug
@@ -690,7 +690,7 @@ export GRAPHIANT_PASSWORD="your_password"
 # Alternatively, sign in with the Graphiant CLI (SSO) and load credentials into the shell:
 #   graphiant login && source ~/.graphiant/env.sh
 # That exports GRAPHIANT_ACCESS_TOKEN; the collection prefers the bearer token over username/password when set.
-# Or use a long-lived API key instead: export GRAPHIANT_API_KEY="gr-api.…"
+# Or use a long-lived API key (the default when set): export GRAPHIANT_API_KEY="gr-api.…"
 
 # From repo root (recommended): set PYTHONPATH then run
 export PYTHONPATH=$PYTHONPATH:$(pwd)/ansible_collections/graphiant/naas/plugins/module_utils
