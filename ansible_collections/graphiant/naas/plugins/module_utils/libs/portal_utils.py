@@ -33,6 +33,7 @@ class PortalUtils(object):
     def __init__(self, base_url=None, username=None, password=None, **kwargs):
         check_mode = kwargs.pop("check_mode", False)
         access_token = kwargs.pop("access_token", None)
+        api_key = kwargs.pop("api_key", None)
         # Logs: Use current working directory (where playbook is run from)
         self.logs_path = os.path.join(os.getcwd(), "logs") + "/"  # Default logs path
         self.config_path = None
@@ -75,6 +76,7 @@ class PortalUtils(object):
             username=username,
             password=password,
             access_token=access_token,
+            api_key=api_key,
             check_mode=check_mode,
         )
         self.gsdk.set_bearer_token()

@@ -115,7 +115,9 @@ def _api_error_title(exc: Exception) -> str:
 
 
 class GraphiantPortalClient:
-    def __init__(self, base_url=None, username=None, password=None, access_token=None, check_mode=False):
+    def __init__(
+        self, base_url=None, username=None, password=None, access_token=None, check_mode=False, api_key=None
+    ):
         if not HAS_GRAPHIANT_SDK:
             raise ImportError("graphiant-sdk is required for this module. Install it with: pip install graphiant-sdk")
         self.config = graphiant_sdk.Configuration(host=base_url, username=username, password=password)
@@ -125,6 +127,7 @@ class GraphiantPortalClient:
         self.enterprise_info = None
         self.check_mode = check_mode
         self._access_token = access_token
+        self._api_key = api_key
 
     def _has_password_credentials(self):
         u = self.config.username
@@ -135,48 +138,85 @@ class GraphiantPortalClient:
     def _enterprise_session_ok(info):
         return bool(info and info.get("enterprise_id") is not None)
 
+    def _use_api_key(self, api_key):
+        """
+        Send ``api_key`` in the ``X-API-Key`` header on every request, or stop sending it when
+        ``api_key`` is None. The key is set as a raw default header on the SDK's ApiClient, so
+        this works with any released graphiant-sdk. In API key mode ``bearer_token`` is an empty
+        string, so every call passes ``authorization=""``; the API ignores the empty header.
+        """
+        headers = self.api_client.default_headers
+        for name in [n for n in headers if n.lower() == "x-api-key"]:
+            del headers[name]
+        if api_key:
+            headers["X-API-Key"] = api_key
+
+    def _session_established(self, credential):
+        """Validate the current credential by loading enterprise info; log the outcome."""
+        self.enterprise_info = self.get_enterprise_info()
+        if self._enterprise_session_ok(self.enterprise_info):
+            LOG.info("Graphiant portal session established using %s", credential)
+            LOG.info("GraphiantPortalClient Enterprise info: %s", self.enterprise_info)
+            return True
+        LOG.warning(
+            "Could not establish a portal session with the %s; trying the next credential if provided",
+            credential,
+        )
+        self.enterprise_info = None
+        return False
+
     def set_bearer_token(self):
         """
-        Prefer a pre-provisioned access token (SSO / ``graphiant login``), then fall back
-        to username/password login when the token is missing, invalid, or expired.
+        Establish a portal session. Credentials are tried in this order, each only when supplied:
+
+        1. a pre-provisioned access token (SSO / ``graphiant login`` / GRAPHIANT_ACCESS_TOKEN)
+        2. a long-lived API key (GRAPHIANT_API_KEY), sent in the ``X-API-Key`` header
+        3. username/password login
+
+        A credential that is rejected (invalid, expired or revoked) falls back to the next one.
         """
-        preprovisioned_token_rejected = False
+        # Credentials the API rejected: (short name, name with its sources) for error messages.
+        rejected = []
+
         raw = _normalize_raw_access_token(self._access_token)
         if raw:
             self.bearer_token = f"Bearer {raw}"
-            self.enterprise_info = self.get_enterprise_info()
-            if self._enterprise_session_ok(self.enterprise_info):
-                LOG.debug("GraphiantPortalClient session established with pre-provisioned access token")
-                LOG.info(
-                    "Graphiant portal session established using access token "
-                    "(e.g. graphiant login / GRAPHIANT_ACCESS_TOKEN)"
-                )
-                LOG.info("GraphiantPortalClient Enterprise info: %s", self.enterprise_info)
+            if self._session_established("access token (e.g. graphiant login / GRAPHIANT_ACCESS_TOKEN)"):
                 return
-            preprovisioned_token_rejected = True
-            LOG.warning(
-                "Access token did not establish a valid portal session; "
-                "falling back to username/password if provided"
-            )
+            rejected.append(("Access token", "Access token (GRAPHIANT_ACCESS_TOKEN / access_token)"))
             self.bearer_token = None
-            self.enterprise_info = None
-            if not self._has_password_credentials():
-                raise APIError(
-                    "Access token was invalid or expired, and username/password were not "
-                    "provided for fallback login."
-                )
+
+        api_key = _normalize_raw_access_token(self._api_key)
+        if api_key:
+            self._use_api_key(api_key)
+            self.bearer_token = ""
+            if self._session_established("API key (GRAPHIANT_API_KEY / api_key)"):
+                return
+            rejected.append(("API key", "API key (GRAPHIANT_API_KEY / api_key)"))
+            self._use_api_key(None)
+            self.bearer_token = None
 
         if not self._has_password_credentials():
+            if rejected:
+                short_names = " and ".join(entry[0] for entry in rejected)
+                verb = "were" if len(rejected) > 1 else "was"
+                raise APIError(
+                    f"{short_names} {verb} invalid or expired, and username/password were not "
+                    "provided for fallback login."
+                )
             raise APIError(
                 "Authentication requires GRAPHIANT_ACCESS_TOKEN (e.g. run graphiant login and "
-                "source ~/.graphiant/env.sh), module option access_token, or username and password."
+                "source ~/.graphiant/env.sh), module option access_token, GRAPHIANT_API_KEY or "
+                "module option api_key, or username and password."
             )
         try:
             self._login_with_password()
         except APIError as err:
-            if preprovisioned_token_rejected:
+            if rejected:
+                long_names = " and ".join(entry[1] for entry in rejected)
+                verb = "were" if len(rejected) > 1 else "was"
                 raise APIError(
-                    "Access token (GRAPHIANT_ACCESS_TOKEN / access_token) was not accepted by the "
+                    f"{long_names} {verb} not accepted by the "
                     "API, then username/password login also failed. "
                     f"Login error: {err}"
                 ) from err
@@ -271,8 +311,18 @@ class GraphiantPortalClient:
                 LOG.warning("get_enterprise_info: Could not get enterprise ID from user info")
                 return None
 
-            # Now get all enterprises to find the one matching the current user's enterprise ID
-            enterprises_response = self.api.v1_enterprises_get(authorization=self.bearer_token)
+            # Now get all enterprises to find the one matching the current user's enterprise ID.
+            # The credential is already valid at this point, so a failure here only loses the
+            # company name (e.g. an API key whose groups cannot read /v1/enterprises).
+            try:
+                enterprises_response = self.api.v1_enterprises_get(authorization=self.bearer_token)
+            except ApiException as e:
+                LOG.warning(
+                    "get_enterprise_info: could not read enterprise name (%s); continuing with ID %s",
+                    _api_error_title(e),
+                    current_enterprise_id,
+                )
+                return {"enterprise_id": current_enterprise_id, "company_name": None}
             if (
                 enterprises_response
                 and hasattr(enterprises_response, "enterprises")
