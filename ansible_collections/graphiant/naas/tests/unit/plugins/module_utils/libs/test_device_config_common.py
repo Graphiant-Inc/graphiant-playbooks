@@ -20,6 +20,7 @@ from ansible_collections.graphiant.naas.plugins.module_utils.libs.device_config_
     load_device_list_yaml_config,
     segment_interface_names_from_device,
     missing_devices_message,
+    named_items_from_device,
     normalized_device_type,
     redact_sensitive_for_log,
 )
@@ -244,3 +245,10 @@ def test_segment_interface_names_from_device() -> None:
     assert segment_interface_names_from_device(device_dict, "lan-1") == frozenset({"Gi1", "Gi2", "Gi4.10", "Gi5.30"})
     assert segment_interface_names_from_device(device_dict, "missing") == frozenset()
     assert segment_interface_names_from_device(None, "lan-1") == frozenset()
+
+
+def test_named_items_from_device() -> None:
+    device_dict = {"circuits": [{"name": "c-b"}, {"name": " c-a "}, {"name": ""}, {}, "junk"]}
+    assert named_items_from_device(device_dict, "circuits") == ["c-a", "c-b"]
+    assert named_items_from_device(device_dict, "ipsecTunnels") == []
+    assert named_items_from_device(None, "circuits") == []

@@ -31,12 +31,26 @@ notes:
   - "The module automatically resolves device names to IDs."
   - "All operations are idempotent and safe to run multiple times."
   - >-
-    Create: The module compares intended config to existing device state (ipsecTunnels). If they
-    match, no config is pushed and V(changed) is V(false).
+    Create: The module compares intended config to existing device state (ipsecTunnels). Only the
+    fields the config sets are compared; if they all match, no config is pushed and V(changed) is
+    V(false).
+  - >-
+    Static routing C(destinationPrefix) is added to, not replaced: the device merges the pushed list
+    into the tunnel's prefixes, and a static route that uses the tunnel as its next hop
+    (C(thirdPartyIpsecTunnel)) also appears there. The list matches when every configured prefix is
+    on the device, in any order. Removing a prefix from this config does not remove it from the
+    device; remove it with the static routes playbook (C(static_routes_management.yml --tags
+    deconfigure)).
   - >-
     Delete: Only VPNs that exist on the device are removed; a second delete is a no-op and returns
     V(changed) V(false).
   - "Circuits and interfaces must be configured first before applying Site-to-Site VPN."
+  - >-
+    Validation (create): before anything is applied, including under check mode, each VPN's
+    C(localCircuit) must exist on the edge, its C(lan) must be a LAN segment in the enterprise, and
+    its C(vpnProfile) (when set) must be a global VPN profile; a bad reference fails with a message
+    that says how to create it and lists the valid names. Field formats and fixed value sets (for
+    example C(destinationAddress), C(ipsecLabel)) are validated by the SDK.
   - "Vault (create only): O(vault_site_to_site_vpn_keys), O(vault_bgp_md5_passwords)."
   - "Use encrypted I(configs/vault_secrets.yml), I(configs/vault-password-file.sh); no plaintext."
   - "Load with M(ansible.builtin.include_vars) (no_log true); pass dicts so secrets stay in memory."
@@ -243,13 +257,15 @@ def execute_with_logging(module, func, *args, **kwargs):
     """
     # Extract success_msg from kwargs before passing to func
     success_msg = kwargs.pop("success_msg", "Operation completed successfully")
+    no_change_msg = kwargs.pop("no_change_msg", "No changes needed")
 
     try:
         result = func(*args, **kwargs)
 
         # If the function returns a dict with 'changed' key, use it
         if isinstance(result, dict) and "changed" in result:
-            return {"changed": result["changed"], "result_msg": success_msg, "details": result}
+            msg = success_msg if result["changed"] else no_change_msg
+            return {"changed": result["changed"], "result_msg": msg, "details": result}
 
         # Fallback for functions that don't return change status
         return {"changed": True, "result_msg": success_msg}
@@ -321,6 +337,7 @@ def main():
                 vault_keys,
                 vault_md5,
                 success_msg="Successfully created Site-to-Site VPN",
+                no_change_msg="Site-to-Site VPN already matches desired state; no changes needed",
             )
             changed = result["changed"]
             result_msg = result["result_msg"]
@@ -331,6 +348,7 @@ def main():
                 graphiant_config.site_to_site_vpn.delete_site_to_site_vpn,
                 site_to_site_vpn_config_file,
                 success_msg="Successfully deleted Site-to-Site VPN",
+                no_change_msg="Site-to-Site VPN already absent; no changes needed",
             )
             changed = result["changed"]
             result_msg = result["result_msg"]
